@@ -51,22 +51,25 @@ def features(message):
 
 # ==========================================
 # Function: Learn one rule's target-folder style from an explicit local cached-data request.
-# Method: Use at least five distinct positive and five negative RFC examples, smoothing and a bounded discriminative vocabulary.
+# Method: Group only IDs, then extract features from one example at a time within the same snapshot.
 # ==========================================
 def train(store,rule,account):
     target=rule['destinations'].get(account)
     if not target:raise ValueError(_tr('请先为这个账号设置目标文件夹'))
     with store.db() as db:
-        positive=db.execute('SELECT message_id,parsed FROM messages WHERE account=? AND folder=? AND remote_gone=0 GROUP BY message_id ORDER BY timestamp DESC LIMIT 200',(account,target)).fetchall()
-        negative=db.execute('''SELECT m.message_id,m.parsed FROM messages m WHERE m.account=? AND m.folder<>? AND m.folder NOT LIKE '@%'
+        db.execute('BEGIN')
+        positive=db.execute('SELECT id FROM messages WHERE account=? AND folder=? AND remote_gone=0 GROUP BY message_id ORDER BY max(timestamp) DESC,id LIMIT 200',(account,target)).fetchall()
+        negative=db.execute('''SELECT m.id FROM messages m WHERE m.account=? AND m.folder<>? AND m.folder NOT LIKE '@%'
             AND m.remote_gone=0 AND NOT EXISTS(SELECT 1 FROM messages p WHERE p.account=m.account AND p.folder=? AND p.remote_gone=0 AND p.message_id=m.message_id)
-            GROUP BY m.message_id ORDER BY m.timestamp DESC LIMIT 200''',(account,target,target)).fetchall()
-    if len(positive)<5 or len(negative)<5:raise ValueError(_tr('学习至少需要目标文件夹5封、其他文件夹5封不同的已缓存邮件'))
-    counts=[]
-    for rows in (positive,negative):
-        count=Counter()
-        for row in rows:count.update(features(json.loads(row['parsed'])))
-        counts.append(count)
+            GROUP BY m.message_id ORDER BY max(m.timestamp) DESC,m.id LIMIT 200''',(account,target,target)).fetchall()
+        if len(positive)<5 or len(negative)<5:raise ValueError(_tr('学习至少需要目标文件夹5封、其他文件夹5封不同的已缓存邮件'))
+        counts=[]
+        for rows in (positive,negative):
+            count=Counter()
+            for row in rows:
+                parsed = db.execute('SELECT parsed FROM messages WHERE id=?', (row['id'],)).fetchone()[0]
+                count.update(features(json.loads(parsed)))
+            counts.append(count)
     pos,neg=counts;np,nn=len(positive),len(negative);vocabulary=set(pos)|set(neg);weights={};rank=[]
     for token in vocabulary:
         p=(pos[token]+1)/(np+2);n=(neg[token]+1)/(nn+2);absent=math.log((1-p)/(1-n));delta=math.log(p/n)-absent

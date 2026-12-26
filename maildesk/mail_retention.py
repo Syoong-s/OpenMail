@@ -60,7 +60,7 @@ def schedule_snapshot(db,account_id):
 
 # ==========================================
 # Function: Run a due account's retention check, including catch-up after the app was closed.
-# Method: Persist completion only for a finished batch under the same policy; partial and failed work stays due.
+# Method: Resume completed pages under the same policy and timestamp only the final page.
 # ==========================================
 def run_due(account,store,client,limit=200,now=None,should_yield=None):
     stamp=(now or datetime.now().astimezone()).timestamp()
@@ -70,17 +70,25 @@ def run_due(account,store,client,limit=200,now=None,should_yield=None):
     if (isinstance(state,dict) and state.get('policy')==list(token) and type(completed) in (int,float)
             and math.isfinite(completed) and 0<=stamp-completed<CHECK_INTERVAL):
         return {'moved':0,'skipped':True}
-    result=expire_inbox(account,store,client,limit,now,should_yield)
-    if result.get('disabled') or result.get('pending') or result.get('more'):return result
+    after=state.get('after') if isinstance(state,dict) and state.get('policy')==list(token) else None
+    if not (isinstance(after,list) and len(after)==2 and type(after[0]) in (int,float)
+            and math.isfinite(after[0]) and isinstance(after[1],str)):
+        after=None
+    result=expire_inbox(account,store,client,limit,now,should_yield,after=after)
+    if result.get('disabled') or result.get('pending'):return result
+    cursor=result.pop('after',None)
+    if result.get('more') and not cursor:return result
     from .sync_batches import checkpoint
     checkpoint(should_yield)
     with store.db() as db:
         db.execute('BEGIN IMMEDIATE')
         _,current,_=schedule_snapshot(db,account.id)
         if current==token:
-            completed=(now or datetime.now().astimezone()).timestamp()
+            saved={'policy':list(token)}
+            if cursor:saved['after']=cursor
+            else:saved['at']=(now or datetime.now().astimezone()).timestamp()
             db.execute('INSERT INTO preferences VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                (key,json.dumps({'at':completed,'policy':list(token)})))
+                (key,json.dumps(saved)))
     return result
 
 # ==========================================
@@ -93,35 +101,64 @@ def days_cutoff(days,now=None):
 
 # ==========================================
 # Function: Move old unpinned inbox mail to this account's mapped cloud trash after successful sync.
-# Method: Recheck cloud stars and live policy, move a bounded batch, and report whether more work may remain.
+# Method: Require old header and server dates and recheck pins, source identity and policy after network I/O.
 # ==========================================
-def expire_inbox(account,store,client,limit=200,now=None,should_yield=None):
-    policy=get_policy(store);enabled,days=policy
+def expire_inbox(account,store,client,limit=200,now=None,should_yield=None,*,after=None):
+    with store.db() as db:_,policy,_=schedule_snapshot(db,account.id)
+    enabled,days=policy[:2]
     if not enabled:return {'moved':0,'disabled':True}
     destination=store.special_folder(account.id,'trash')
     if not destination:return {'moved':0,'pending':_tr('未设置已删除邮件文件夹')}
     inbox=store.special_folder(account.id,'inbox') or 'INBOX'
     if destination.casefold()==inbox.casefold():return {'moved':0,'pending':_tr('收件箱与已删除邮件映射相同')}
-    cutoff=days_cutoff(days,now)
+    cutoff=days_cutoff(days,now);limit=max(1,int(limit))
     with store.db() as db:
-        candidates=[dict(row) for row in db.execute('''SELECT id,account,folder,validity,uid,remote_gone FROM messages
+        candidates=[dict(row) for row in db.execute('''SELECT id,account,folder,validity,uid,remote_gone,timestamp FROM messages
             WHERE account=? AND (upper(folder)='INBOX' OR folder=?) AND remote_gone=0 AND pinned=0
-            AND timestamp>0 AND timestamp<? AND validity<>'local' ORDER BY timestamp,id LIMIT ?''',(account.id,inbox,cutoff,max(1,int(limit))))]
+            AND timestamp>0 AND (timestamp,id)>(?,?) AND timestamp<? AND (received_at IS NULL OR received_at<?)
+            AND validity NOT IN ('local','pending') AND id NOT IN (SELECT message FROM pending_moves)
+            AND id NOT IN (SELECT message FROM pending_pinned_flags)
+            ORDER BY timestamp,id LIMIT ?''',(account.id,inbox,*(after or (0,'')),cutoff,cutoff,limit+1))]
     moved=0
-    from .sync_batches import checkpoint
-    for message in candidates:
+    from .sync_batches import checkpoint, received_time
+    for message in candidates[:limit]:
         checkpoint(should_yield)
-        if get_policy(store)!=policy:break
+        if get_policy(store)!=policy[:2]:break
         select_message(client,message)
         checkpoint(should_yield)
-        rows=transport.checked(client.uid('FETCH',message['uid'],'(UID FLAGS)'),_tr('核对过期邮件星标'))
-        stars=transport.star_rows(rows)
-        if message['uid'] not in stars:continue
-        if stars[message['uid']]:
-            with store.db() as db:db.execute('UPDATE messages SET pinned=1 WHERE id=?',(message['id'],))
+        rows=transport.checked(client.uid('FETCH',message['uid'],'(UID FLAGS INTERNALDATE)'),_tr('核对过期邮件星标'))
+        # Unsolicited updates can refer to another UID. Require one unambiguous response.
+        matches = [(row, starred) for row in rows if isinstance(row, bytes)
+                   for uid, _, starred in transport.message_flags((row,)) if uid == message['uid']]
+        if len(matches) != 1:
             continue
-        if get_policy(store)!=policy:break
+        header, starred = matches[0]
+        received = received_time(header)
         checkpoint(should_yield)
+        if not starred and received and 0 < received < cutoff:
+            if (store.special_folder(account.id,'trash') != destination
+                    or (store.special_folder(account.id,'inbox') or 'INBOX') != inbox):
+                return {'moved':moved,'pending':_tr('过期邮件移动未完成，将在下次同步重试')}
+        with store.db() as db:
+            if schedule_snapshot(db,account.id)[1] != policy:
+                break
+            source = (message['id'], account.id, message['folder'], message['validity'], message['uid'])
+            guard = ''' WHERE id=? AND account=? AND folder=? AND validity=? AND uid=?
+                AND remote_gone=0 AND pinned=0 AND id NOT IN (SELECT message FROM pending_moves)
+                AND id NOT IN (SELECT message FROM pending_pinned_flags)'''
+            if starred:
+                db.execute('UPDATE messages SET pinned=1' + guard, source)
+                continue
+            if received is None or received <= 0:
+                continue
+            if received >= cutoff:
+                db.execute('UPDATE messages SET received_at=?' + guard, (received, *source))
+                continue
+            if not db.execute('SELECT 1 FROM messages' + guard, source).fetchone():
+                continue
         mapping=transfer_selected(client,message,destination)
         store.transfer_local(message['id'],destination,local=False,mapping=mapping);moved+=1
-    return {'moved':moved,'more':len(candidates)>=max(1,int(limit))}
+    if len(candidates)>limit:
+        last=candidates[limit-1]
+        return {'moved':moved,'more':True,'after':[last['timestamp'],last['id']]}
+    return {'moved':moved,'more':False}

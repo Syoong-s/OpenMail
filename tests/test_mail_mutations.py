@@ -181,7 +181,9 @@ class MailMutationTests(unittest.TestCase):
     # ==========================================
     def test_move_without_copyuid_recovers_exact_content(self):
         self.service.move_message(self.identity,special='archive');original=Session.response
-        with patch('maildesk.transport.imap_connection',self.provider.connection),patch.object(Session,'response',lambda client,code:('COPYUID',[None]) if code=='COPYUID' else original(client,code)):
+        with (patch('maildesk.transport.imap_connection',self.provider.connection),
+              patch.object(Session,'response',lambda client,code:('COPYUID',[None]) if code=='COPYUID' else original(client,code)),
+              patch.object(self.store,'get',side_effect=AssertionError('decoded body loaded during move recovery'))):
             self.service.flush_mutations()
         self.assertFalse(self.moves());self.assertEqual(self.store.state(self.identity)['folder'],'Archive')
         self.assertEqual(len(self.store.list_messages(view='all')['items']),3)

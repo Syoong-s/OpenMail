@@ -184,5 +184,107 @@ class DailyRetentionTests(unittest.TestCase):
             self.run_at(earlier);self.assertEqual(scanner.call_count,1)
         self.assertTrue(self.run_at(earlier+timedelta(minutes=1))['skipped'])
 
+    # ==========================================
+    # Function: Retain old-dated mail when server delivery is recent, unverified or at the boundary.
+    # Method: Vary only the final IMAP metadata while keeping the cached Date header old.
+    # ==========================================
+    def test_server_delivery_date_guards_retention(self):
+        self.client.received = {'1': b'24-Oct-2026 10:00:00 +0000', '2': None,
+                                '3': b'25-Oct-2025 20:00:00 +0800', '4': b'01-Jan-2020 12:00:00 +0060'}
+        saved = [self.mail(uid) for uid in self.client.received]
+        expired = self.mail('5')
+        self.assertEqual(self.run_at()['moved'], 1)
+        self.assertTrue(self.store.state(expired)['remote_gone'])
+        self.assertTrue(all(not self.store.state(identity)['remote_gone'] for identity in saved))
+
+    # ==========================================
+    # Function: Refuse to move mail on ambiguous server identity, star or date evidence.
+    # Method: Repeat one conflicting response attribute in each synthetic metadata check.
+    # ==========================================
+    def test_conflicting_server_attributes_preserve_mail(self):
+        identity = self.mail()
+        for duplicate in (b'UID 2', b'FLAGS (\\Flagged)', b'INTERNALDATE "24-Oct-2026 12:00:00 +0000"'):
+            row = b'1 (UID 1 FLAGS () INTERNALDATE "01-Jan-2020 12:00:00 +0000" ' + duplicate + b')'
+            with self.subTest(duplicate=duplicate), patch.object(self.client, 'uid', return_value=('OK', [row])) as uid:
+                result = mail_retention.expire_inbox(self.account, self.store, self.client, now=self.now)
+                self.assertEqual(result['moved'], 0)
+                uid.assert_called_once_with('FETCH', '1', '(UID FLAGS INTERNALDATE)')
+                self.assertFalse(self.store.state(identity)['remote_gone'])
+
+    # ==========================================
+    # Function: Avoid repeatedly requesting an unverified first page while valid later mail is waiting.
+    # Method: Withhold two server dates, reopen during a scan, then restore them on the next day.
+    # ==========================================
+    def test_unverified_page_does_not_block_remaining_backlog(self):
+        protected = [self.mail('1',age=900), self.mail('2',age=901)]
+        eligible = self.mail('3')
+        self.client.received = {'1':None, '2':None}
+        self.assertTrue(self.run_at(limit=2)['more'])
+        self.store=Store(self.store.path)
+        self.assertEqual(self.run_at(limit=2)['moved'],1)
+        self.assertTrue(self.store.state(eligible)['remote_gone'])
+        self.assertTrue(all(not self.store.state(mid)['remote_gone'] for mid in protected))
+        self.assertTrue(self.run_at(limit=2)['skipped'])
+        self.client.received={}
+        self.assertEqual(self.run_at(self.now+timedelta(days=1),limit=2)['moved'],2)
+
+    # ==========================================
+    # Function: Protect a user pin committed during the provider's final check.
+    # Method: Commit a real SQLite change inside FETCH and verify the move is cancelled.
+    # ==========================================
+    def test_local_pin_during_fetch_takes_precedence(self):
+        identity = self.mail()
+        original = self.client.uid
+
+        # ==========================================
+        # Function: Simulate a pin from another UI thread while IMAP is busy.
+        # Method: Change local state after the nonstarred response was prepared.
+        # ==========================================
+        def pin(command, *args):
+            result = original(command, *args)
+            if command == 'FETCH':
+                self.store.update(identity, {'pinned': True})
+            return result
+
+        self.client.uid = pin
+        self.assertEqual(self.run_at()['moved'], 0)
+        self.assertTrue(self.store.state(identity)['pinned'])
+        self.assertFalse(any(row[0] in ('MOVE', 'COPY') for row in self.client.commands))
+
+    # ==========================================
+    # Function: Avoid using a trash mapping changed during the provider's last metadata response.
+    # Method: Remove the mapped folder while FETCH is outstanding and verify no transfer starts.
+    # ==========================================
+    def test_mapping_changed_during_check(self):
+        identity=self.mail()
+        original=self.client.uid
+
+        # ==========================================
+        # Function: Invalidate the confirmed destination from a concurrent folder refresh.
+        # Method: Remove only the fixture's folder after producing the metadata.
+        # ==========================================
+        def changed(command,*args):
+            result=original(command,*args)
+            if command=='FETCH':self.store.remove_folder('one','Deleted Items')
+            return result
+
+        self.client.uid=changed
+        self.assertIn('pending',self.run_at())
+        self.assertFalse(self.store.state(identity)['remote_gone'])
+        self.assertFalse(any(row[0] in ('MOVE','COPY') for row in self.client.commands))
+
+    # ==========================================
+    # Function: Keep provisional inbox destinations out of automatic retention.
+    # Method: Model a not-yet-acknowledged move alongside a valid expired message.
+    # ==========================================
+    def test_pending_inbox_move_does_not_block_retention(self):
+        pending = self.mail('1', age=900)
+        expired = self.mail('2')
+        with self.store.db() as db:
+            db.execute("UPDATE messages SET validity='pending',uid=id WHERE id=?", (pending,))
+        self.assertEqual(self.run_at()['moved'], 1)
+        self.assertFalse(self.store.state(pending)['remote_gone'])
+        self.assertTrue(self.store.state(expired)['remote_gone'])
+
 
 if __name__=='__main__':unittest.main()

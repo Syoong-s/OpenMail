@@ -218,11 +218,11 @@ class GeneralUI:
 
     # ==========================================
     # Function: Observe confirmed send transitions without playing sounds for historical jobs.
-    # Method: Snapshot sent identities on first poll and play once for newly confirmed deliveries.
+    # Method: Compare a single transactionally maintained count of transitions into sent state.
     # ==========================================
     def check_send_sound(self):
-        with self.service.store.db() as db:known={row[0] for row in db.execute("SELECT id FROM jobs WHERE state='sent'")}
-        if self.sent_sound_known is not None and known-self.sent_sound_known and self.service.store.preference('play_send_sound',False):self.play_system_sound()
+        with self.service.store.db() as db:known=db.execute("SELECT value FROM navigation_revision WHERE topic='sent'").fetchone()[0]
+        if self.sent_sound_known is not None and known>self.sent_sound_known and self.service.store.preference('play_send_sound',False):self.play_system_sound()
         self.sent_sound_known=known
 
     # ==========================================

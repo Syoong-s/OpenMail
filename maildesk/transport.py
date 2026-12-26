@@ -124,38 +124,57 @@ def smtp_connection(account, secret_override=None):
 # ==========================================
 def uid_validity(client):
     data = client.response('UIDVALIDITY')[1]
-    if not data or not data[0] or not data[0].isdigit():
+    if not data or not isinstance(data[0], bytes) or not valid_uid(data[0]):
         raise RuntimeError(_tr('服务器未返回有效 UIDVALIDITY，已停止同步以保护缓存'))
     return data[0].decode('ascii')
+
+# ==========================================
+# Function: Validate IMAP UID and UIDVALIDITY values before using them as identities.
+# Method: Accept canonical nonzero unsigned 32-bit decimal atoms only.
+# ==========================================
+def valid_uid(value):
+    return 0 < len(value) <= 10 and value.isdigit() and not value.startswith(b'0') and int(value) <= 4294967295
+
+# ==========================================
+# Function: Protect local state when a provider omits or truncates its UID SEARCH response.
+# Method: Distinguish the one explicit empty byte string from missing or ambiguous data.
+# ==========================================
+def search_uids(rows):
+    if not rows or len(rows) != 1 or not isinstance(rows[0], bytes):
+        raise ValueError(_tr('云端邮件列表不完整，保留该账号缓存'))
+    uids = rows[0].split()
+    if (rows[0] and not uids) or not all(valid_uid(uid) for uid in uids):
+        raise ValueError(_tr('服务器返回无效 UID'))
+    return [uid.decode('ascii') for uid in uids]
+
+# ==========================================
+# Function: Read seen and pinned flags together regardless of server capitalization.
+# Method: Parse only protocol metadata, never search the message literal for UID or FLAGS.
+# ==========================================
+def message_flags(data):
+    for row in data or ():
+        header = row[0] if isinstance(row, tuple) else row
+        if not isinstance(header, bytes):
+            continue
+        uids = re.findall(rb'\bUID (\d+)(?=[ )]|$)', header, re.I)
+        flags = re.findall(rb'\bFLAGS \(([^()]*)\)', header, re.I)
+        if len(uids) == len(flags) == 1 and valid_uid(uids[0]):
+            atoms = flags[0].lower().split()
+            yield uids[0].decode('ascii'), b'\\seen' in atoms, b'\\flagged' in atoms
 
 # ==========================================
 # Function: Parse UID/FLAGS rows returned by IMAP FETCH.
 # Method: Inspect response headers only; never scan MIME literal bodies for flags.
 # ==========================================
 def flag_rows(data):
-    flags = {}
-    for item in data or []:
-        header = item[0] if isinstance(item, tuple) else item
-        if not isinstance(header, bytes):
-            continue
-        match = re.search(rb'\bUID (\d+)\b', header)
-        flag_match = re.search(rb'\bFLAGS \(([^)]*)\)', header)
-        if match and flag_match:
-            flags[match[1].decode()] = b'\\Seen' in flag_match[1].split()
-    return flags
+    return {uid: seen for uid, seen, _ in message_flags(data)}
 
 # ==========================================
 # Function: Observe remote star flags independently of read flags.
 # Method: Match UID/FLAGS atoms and case-fold system flags without treating other keywords as starred.
 # ==========================================
 def star_rows(data):
-    result={}
-    for row in data:
-        header=row[0] if isinstance(row,tuple) else row
-        if not isinstance(header,bytes):continue
-        uid=re.search(rb'\bUID (\d+)\b',header,re.I);flags=re.search(rb'\bFLAGS \(([^)]*)\)',header,re.I)
-        if uid and flags:result[uid[1].decode()]=b'\\flagged' in flags[1].lower().split()
-    return result
+    return {uid: starred for uid, _, starred in message_flags(data)}
 
 # ==========================================
 # Function: Synchronize bounded message bodies and complete cached flag snapshots without starving explicit actions.
@@ -182,23 +201,33 @@ def sync_account(account, store, limit=200, should_yield=None):
                 checked(client.select(mailbox_name(folder), readonly=True), _tr('选择文件夹'))
                 validity=uid_validity(client);checkpoint(should_yield)
                 snapshot=checked(client.uid('SEARCH',None,'ALL'),_tr('搜索'))
-                uids=(snapshot[0] or b'').decode().split()
-                if any(not uid.isdigit() for uid in uids):raise RuntimeError(_tr('服务器返回无效 UID'))
-                uids=sorted(set(uids),key=int);known=store.mailbox(account.id,folder,validity)
+                all_uids = set(search_uids(snapshot))
+                uids = sorted(all_uids, key=int)
+                known = store.mailbox(account.id, folder, validity)
                 from .filter_rules import baseline as filter_baseline
                 filter_baseline(store,account.id,folder,validity,uids)
-                missing=[uid for uid in uids if uid not in known]
-                selected=missing[-max(0,limit-report['imported']):] if report['imported']<limit else []
-                fetch_new(client,store,account.id,folder,validity,selected,should_yield,progress)
-                all_uids=set(uids);refresh=sorted((known|set(selected))&all_uids,key=int);flags={};stars={}
+                remaining = max(0, limit - report['imported'])
+                selected = []
+                if remaining and not all_uids.issubset(known):
+                    oversized = store.oversized_uids(account.id, folder, validity)
+                    for uid in reversed(uids):
+                        if uid not in known and uid not in oversized:
+                            selected.append(uid)
+                            if len(selected) == remaining:
+                                break
+                    selected.reverse()
+                flags, stars = {}, {}
+                fetch_new(client,store,account.id,folder,validity,selected,should_yield,progress,
+                          stars=stars,seen=flags,known=known)
+                refresh = [uid for uid in uids if uid in known and uid not in flags]
                 for start in range(0,len(refresh),100):
                     checkpoint(should_yield)
                     data=checked(client.uid('FETCH',','.join(refresh[start:start+100]),'(UID FLAGS)'),_tr('同步已读状态'))
-                    flags.update(flag_rows(data));stars.update(star_rows(data))
-                checkpoint(should_yield);store.reconcile(account.id,folder,validity,all_uids,flags)
-                with store.db() as db:
-                    db.executemany('UPDATE messages SET pinned=? WHERE account=? AND folder=? AND validity=? AND uid=? AND id NOT IN (SELECT message FROM pending_pinned_flags)',
-                        [(int(star),account.id,folder,validity,uid) for uid,star in stars.items()])
+                    for uid, seen, pinned in message_flags(data):
+                        flags[uid] = seen
+                        stars[uid] = pinned
+                checkpoint(should_yield)
+                store.reconcile(account.id,folder,validity,all_uids,flags,stars)
             checkpoint(should_yield)
             from .filter_runner import automatic as run_filters
             run_filters(account,store,client,should_yield,report['filters'])

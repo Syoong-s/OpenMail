@@ -49,7 +49,7 @@ class MailboxFixture:
         value=self.last_copy;self.last_copy=None;return code,[value] if value else [None]
     # ==========================================
     # Function: Model the UID commands relevant to cleanup and safe retention.
-    # Method: SEARCH returns full membership, FLAGS reports current stars, MOVE/COPY assigns fresh target UIDs.
+    # Method: Report server dates and stars with the requested flags, and assign fresh UIDs on transfer.
     # ==========================================
     def uid(self,command,*args):
         self.commands.append((command,*args))
@@ -59,7 +59,9 @@ class MailboxFixture:
             for uid in args[0].split(','):
                 if uid not in self.boxes[self.selected][1]:continue
                 flags=self.star_flag if uid in self.starred else b''
-                rows.append(b'1 (UID '+uid.encode()+b' FLAGS ('+flags+b'))')
+                received = getattr(self, 'received', {}).get(uid, b'01-Jan-2020 12:00:00 +0000')
+                stamp = b' INTERNALDATE "' + received + b'"' if 'INTERNALDATE' in args[1] and received else b''
+                rows.append(b'1 (UID '+uid.encode()+b' FLAGS ('+flags+b')'+stamp+b')')
             return 'OK',rows or [None]
         if command in ('MOVE','COPY'):
             uid,destination=args;destination=destination.strip('"');validity,uids=self.boxes[destination];new=str(100+len(uids));uids.add(new)
@@ -203,6 +205,41 @@ class MaintenanceTests(unittest.TestCase):
             with patch('maildesk.transport.imap_connection',return_value=nullcontext(client)):
                 with self.assertRaises((RuntimeError,ValueError)):cache_maintenance.cloud_snapshot(self.account)
         self.assertFalse(any(c[0] in ('MOVE','STORE','EXPUNGE') for c in client.commands))
+
+    # ==========================================
+    # Function: Preserve a mailbox if the server omits its inbox or returns ambiguous LIST evidence.
+    # Method: Feed incomplete folder snapshots to real cache maintenance with a synthetic provider.
+    # ==========================================
+    def test_incomplete_folder_snapshot_never_authorizes_cleanup(self):
+        identity=self.mail(uid='8')
+        client=MailboxFixture()
+        inbox,trash=client.list()[1]
+        for listing in ([trash], [inbox, None], [inbox,inbox], [b'(\\Noselect) "/" "INBOX"',trash]):
+            with self.subTest(listing=listing), patch.object(client,'list',return_value=('OK',listing)), \
+                    patch('maildesk.transport.imap_connection',return_value=nullcontext(client)):
+                result=self.service.clean_cache()
+                self.assertEqual((result['messages'],result['skipped']),(0,['one']))
+                self.assertFalse(self.store.state(identity)['remote_gone'])
+        self.assertEqual(cache_maintenance.purge_messages(self.store,'one',{}),0)
+
+    # ==========================================
+    # Function: Bound cleanup comparisons across multiple pages and preserve other accounts' identical bytes.
+    # Method: Include stale and surviving equal-sized messages and verify each blob is read at most once.
+    # ==========================================
+    def test_paged_cleanup_with_shared_mime(self):
+        sources=[{'uid':str(i),'raw':f'From: test@example.com\r\nSubject: {i:03d}\r\n\r\nTest'.encode()}
+                 for i in range(1,304)]
+        self.store.ingest_many('one','INBOX','7',sources)
+        self.store.ingest('two','Other','9','1',sources[0]['raw'])
+        shared,unique=[self.store.cache_dir/'attachments'/hashlib.sha256(item['raw']).hexdigest() for item in sources[:2]]
+        for target in (shared,unique):target.mkdir(parents=True)
+        survivors={str(i) for i in range(30,304)}
+        with patch.object(cache_maintenance,'raw_digest',wraps=cache_maintenance.raw_digest) as read:
+            self.assertEqual(cache_maintenance.purge_messages(self.store,'one',{'INBOX':('7',survivors)}),29)
+            self.assertEqual(len({call.args[1] for call in read.call_args_list}),read.call_count)
+        self.assertTrue(shared.is_dir())
+        self.assertFalse(unique.exists())
+        self.assertEqual(self.store.list_messages(account='one')['total'],len(survivors))
     # ==========================================
     # Function: Remove stale copies and dependent projections while retaining shared/local MIME and drafts.
     # Method: Include UID reuse, disappeared folder, read intent, labels and a shared attachment-cache hash.

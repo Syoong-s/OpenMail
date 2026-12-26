@@ -4,17 +4,50 @@ const labels = {inbox:'统一收件箱',unread:'未读邮件',priority:'优先�
 const categories = {personal:'个人',verification:'验证码',notification:'通知',newsletter:'订阅'};
 const jobLabels = {draft:'草稿',queued:'等待发送',sending:'正在发送',sent:'已发送',failed:'发送失败',uncertain:'结果待确认',partial:'部分收件人已接受'};
 let session, view='inbox', category='', selected='', items=[], total=0, csrf='', toastTimer, searchTimer, draftId=null, replyHeaders={}, savedAttachments=[], generation=0, requestGeneration=0, lastSync=null, lastJobs='';
+let accessKey='';
+let composePending=false;
+
+// ==========================================
+// Function: Authorize requests only to this listener.
+// Method: Use an explicit tab credential and reject redirects away from the requested route.
+// ==========================================
+function localRequest(path, options={}) {
+  const headers=new Headers(options.headers);
+  if (accessKey) headers.set('X-TeleMail-Session',accessKey);
+  return fetch(path,{...options,headers,mode:'same-origin',redirect:'error'});
+}
 
 // ==========================================
 // Function: Call a local application endpoint.
-// Method: Same-origin fetch with session cookies and a CSRF header on mutations.
+// Method: Supply a separate CSRF header for mutations.
 // ==========================================
 async function api(path, data) {
   const options = data === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json','X-TeleMail-CSRF':csrf},body:JSON.stringify(data)};
-  const response = await fetch(path, options);
+  const response = await localRequest(path, options);
   const value = await response.json();
   if (!response.ok) throw new Error(value.error || '请求未完成');
   return value;
+}
+
+// ==========================================
+// Function: Download an EML or attachment without putting credentials in a link.
+// Method: Request bytes on click and release the temporary object URL after saving.
+// ==========================================
+function downloadLink(style, label, path, name) {
+  const link=el('a',style,label);
+  link.href=path;
+  if (!session.demo) link.addEventListener('click',action(async event=>{
+    event.preventDefault();
+    const response=await localRequest(path);
+    if (!response.ok) throw new Error('下载失败，请重新打开启动链接');
+    const url=URL.createObjectURL(await response.blob());
+    const save=el('a');
+    save.href=url;
+    save.download=name;
+    save.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }));
+  return link;
 }
 
 // ==========================================
@@ -121,7 +154,7 @@ async function openMessage(id) {
   // ==========================================
   const change=async changes=>{await api('/api/update',{id,changes});await loadMessages();await openMessage(id);};
   group.append(tool(m.seen?'标为未读':'标为已读',()=>change({seen:!m.seen})),tool(m.pinned?'⌑ 已置顶':'⌑ 置顶',()=>change({pinned:!m.pinned}),m.pinned),tool(m.priority?'☆ 已优先':'☆ 优先',()=>change({priority:!m.priority}),m.priority),tool(m.archived?'移回收件箱':'本地归档',async()=>{await change({archived:!m.archived});toast(m.archived?'已移回本地收件箱':'已在本机归档');}));
-  const exportLink=el('a','note','导出 ↗'); exportLink.href='/api/export?id='+encodeURIComponent(id); toolbar.append(group,exportLink);
+  toolbar.append(group,downloadLink('note','导出 ↗','/api/export?id='+encodeURIComponent(id),'message.eml'));
   const sender=el('div','reader-sender'), info=el('div','sender-block');
   info.append(el('strong','',p.sender_name || p.sender),el('small','',p.sender+' → '+p.recipients));
   sender.append(el('span','sender-avatar',(p.sender_name || p.sender || '?').slice(0,1).toUpperCase()),info,el('time','',dateText(p.timestamp,true)));
@@ -134,7 +167,7 @@ async function openMessage(id) {
   classification.append(el('span','','邮件分类'),select,el('span','',m.reason));
   const body=el('div','mail-body',p.body || '(这封邮件没有可显示的文字正文)');
   reader.append(toolbar,el('h2','reader-title',m.subject),sender,classification,body);
-  if(p.attachments.length){const attachments=el('div','attachment-list');for(const a of p.attachments){const link=el('a','attachment-link','↓ '+a.name+' · '+Math.ceil(a.size/1024)+' KB');link.href='/api/attachment?'+new URLSearchParams({id,index:a.index});attachments.append(link);}reader.append(attachments);}
+  if(p.attachments.length){const attachments=el('div','attachment-list');for(const a of p.attachments){const label='↓ '+a.name+' · '+Math.ceil(a.size/1024)+' KB';attachments.append(downloadLink('attachment-link',label,'/api/attachment?'+new URLSearchParams({id,index:a.index}),a.name));}reader.append(attachments);}
   const reply=el('div','reply-box');reply.append(el('span','','让对话继续，写下你的回应。'),tool('回复这封邮件 ↗',()=>openComposer({account:m.account,to:p.sender,subject:/^re:/i.test(m.subject)?m.subject:'Re: '+m.subject,in_reply_to:p.message_id,references:[...p.references,p.message_id].join(' ')})));reader.append(reply);
   if(data.thread.length>1){const threads=el('div','thread-list','同一会话 · '+data.thread.length+' 封');for(const item of data.thread){const link=tool(item.sender+' · '+item.subject,()=>openMessage(item.id));link.className='thread-item';threads.append(link);}reader.append(threads);}
 }
@@ -178,6 +211,7 @@ async function openJob(identity) {
 // Method: Preserve reply metadata and attachment payloads outside rendered fields.
 // ==========================================
 function openComposer(draft={}) {
+  if(composePending)return;
   $('#compose-form').reset();draftId=draft.id || crypto.randomUUID().replaceAll('-','');replyHeaders={in_reply_to:draft.in_reply_to||'',references:draft.references||''};savedAttachments=draft.attachments||[];
   $('#compose-account').value=draft.account || $('#account-filter').value || session.accounts[0]?.id || '';
   for(const key of ['to','cc','bcc','subject','body'])$('#compose-'+key).value=draft[key]||'';
@@ -191,24 +225,45 @@ function openComposer(draft={}) {
 // Method: FileReader data URLs avoid text transcoding and handle binary files.
 // ==========================================
 function encodedFile(file) {
-  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve({name:file.name,base64:reader.result.split(',')[1]});reader.onerror=()=>reject(new Error('文件读取失败'));reader.readAsDataURL(file);});
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve({name:file.name,base64:reader.result.split(',')[1]});
+    reader.onerror=reader.onabort=()=>reject(new Error('文件读取失败，请重新选择附件'));
+    reader.readAsDataURL(file);
+  });
 }
 
 // ==========================================
 // Function: Collect and persist a composed draft or send request.
-// Method: Bound attachments, encode them, and submit only after the user action.
+// Method: Freeze one draft before file I/O and restore its controls on any failure.
 // ==========================================
 async function submitCompose(send) {
+  if(composePending || !$('#composer').open || (send && $('#send-mail').disabled))return;
   const files=Array.from($('#compose-files').files);
-  if(files.length+savedAttachments.length>20 || files.reduce((n,f)=>n+f.size,0)>30*1024*1024)throw new Error('附件最多 20 个，总大小不超过 30 MiB');
-  const payload={account:$('#compose-account').value,...replyHeaders,attachments:[...savedAttachments,...await Promise.all(files.map(encodedFile))]};
+  const stored=savedAttachments.reduce((n,{base64})=>n+base64.length/4*3-(base64.endsWith('==')?2:base64.endsWith('=')?1:0),0);
+  if(files.length+savedAttachments.length>20 || files.reduce((n,f)=>n+f.size,stored)>30*1024*1024)throw new Error('附件最多 20 个，总大小不超过 30 MiB');
+  const payload={account:$('#compose-account').value,...replyHeaders,attachments:[...savedAttachments]};
   for(const key of ['to','cc','bcc','subject','body'])payload[key]=$('#compose-'+key).value;
   if(draftId)payload.id=draftId;
   if($('#compose-due').value)payload.due=new Date($('#compose-due').value).getTime()/1000;
   if(send && (!payload.to || !payload.subject))throw new Error('发送前请填写收件人和主题');
-  $('#save-draft').disabled=true;$('#send-mail').disabled=true;
-  try {const result=await api(send?'/api/send':'/api/draft',payload);draftId=result.id;$('#composer').close();toast(send?'邮件已进入发送队列':'草稿已保存');if(view==='drafts')await loadJobs();}
-  finally {$('#save-draft').disabled=false;$('#send-mail').disabled=session.demo;}
+  const enabled=Array.from($('#compose-form').elements).filter(control=>!control.disabled);
+  composePending=true;
+  for(const control of enabled)control.disabled=true;
+  $('#compose-note').textContent=send?'正在准备发送…':'正在保存草稿…';
+  try {
+    for(const file of files)payload.attachments.push(await encodedFile(file));
+    await api(send?'/api/send':'/api/draft',payload);
+  } catch(error) {
+    $('#compose-note').textContent=error.message;
+    throw error;
+  } finally {
+    composePending=false;
+    for(const control of enabled)control.disabled=false;
+  }
+  $('#composer').close();
+  toast(send?'邮件已进入发送队列':'草稿已保存');
+  if(view==='drafts')await loadJobs();
 }
 
 // ==========================================
@@ -218,8 +273,9 @@ async function submitCompose(send) {
 async function pollStatus() {
   try {
     const status=await api('/api/status'); const failures=Object.entries(status.accounts).filter(([,v])=>!v.ok);
-    $('#sync-status').classList.toggle('error',failures.length>0 || !!status.worker_error);
-    $('#sync-status').textContent=status.worker_error?status.worker_error:status.syncing?'正在同步邮件…':failures.length?'同步失败：'+failures.map(([id])=>id).join('、')+' · 检查账户配置':status.last_sync?'最近同步 '+dateText(status.last_sync):'等待首次同步';
+    const error=status.worker_error || status.sync_error || status.attachment_cache_error;
+    $('#sync-status').classList.toggle('error',failures.length>0 || !!error);
+    $('#sync-status').textContent=error?error:status.syncing?'正在同步邮件…':failures.length?'同步失败：'+failures.map(([id])=>id).join('、')+' · 检查账户配置':status.last_sync?'最近同步 '+dateText(status.last_sync):'等待首次同步';
     if(lastSync!==status.last_sync){lastSync=status.last_sync;await loadMessages();}
     if(view==='drafts'){const jobs=await api('/api/jobs');if(JSON.stringify(jobs)!==lastJobs)await loadJobs();}
   }catch(error){$('#sync-status').textContent='本地服务已断开，正在等待重连';}
@@ -227,10 +283,22 @@ async function pollStatus() {
 
 // ==========================================
 // Function: Initialize accounts, navigation and explicit UI actions.
-// Method: Bootstrap the session, bind handlers once and start bounded polling.
+// Method: Remove the launch fragment and retain a validated grant only for this tab.
 // ==========================================
 async function init() {
+  const grant=/^#session=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+  if (grant) {
+    accessKey=grant[1];
+    history.replaceState(null,'',location.pathname);
+  } else {
+    try { accessKey=sessionStorage.getItem('telemail-access') || ''; } catch {}
+  }
   session=await api('/api/session');csrf=session.csrf;$('#demo-banner').hidden=!session.demo;
+  if (session.demo) accessKey='';
+  try {
+    if (accessKey) sessionStorage.setItem('telemail-access',accessKey);
+    else sessionStorage.removeItem('telemail-access');
+  } catch {}
   for(const account of session.accounts){
     for(const target of ['#account-filter','#compose-account']){const option=el('option','',account.email);option.value=account.id;$(target).append(option);}
     $('#accounts').append(el('div','account-chip',account.email));
@@ -241,6 +309,11 @@ async function init() {
   $('#account-filter').addEventListener('change',action(async()=>{emptyReader();await loadMessages();}));
   $('#load-more').addEventListener('click',action(()=>loadMessages(true)));
   $('#new-mail').addEventListener('click',()=>openComposer());$('#close-composer').addEventListener('click',()=>$('#composer').close());
+  $('#composer').addEventListener('cancel',event=>{if(composePending)event.preventDefault();});
+  $('#composer').addEventListener('close',()=>{
+    if($('#composer').open)return;
+    $('#compose-form').reset();savedAttachments=[];replyHeaders={};draftId=null;
+  });
   $('#save-draft').addEventListener('click',action(()=>submitCompose(false)));
   $('#compose-form').addEventListener('submit',action(async event=>{event.preventDefault();await submitCompose(true);}));
   $('#compose-files').addEventListener('change',()=>{$('#attachment-names').textContent=[...savedAttachments.map(a=>a.name),...Array.from($('#compose-files').files).map(f=>f.name)].join('、');});
@@ -251,4 +324,5 @@ async function init() {
   document.addEventListener('keydown',event=>{if(event.ctrlKey||event.metaKey||event.altKey||/INPUT|TEXTAREA|SELECT/.test(event.target.tagName)||$('dialog[open]'))return;if(event.key.toLowerCase()==='n'){event.preventDefault();openComposer();}if(event.key==='/'){event.preventDefault();$('#search').focus();}});
   await loadMessages();await pollStatus();setInterval(pollStatus,4000);
 }
+window.addEventListener('hashchange',()=>{if(location.hash.startsWith('#session='))location.reload();});
 init().catch(error=>toast(error.message));

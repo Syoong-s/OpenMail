@@ -1,9 +1,7 @@
 """Native reply attachment policy with explicit always/never/ask behavior."""
 from .i18n import text as _tr
 import base64
-from email import policy
-from email.parser import BytesParser
-from .mime import attachment_content
+from .mime import attachment_content, parse_mime
 
 # ==========================================
 # Function: Choose whether a reply includes the original cached attachments.
@@ -20,6 +18,6 @@ def reply_attachments(app, message):
         app.g.gtk_widget_show_all(form.window);response=app.g.gtk_dialog_run(form.window);form.close()
         if response not in (1,2):return None
         if response==2:return []
-    raw=app.service.store.get(message['id'],raw=True)['raw']
-    parts=list(BytesParser(policy=policy.default).parsebytes(raw).walk())
+    raw=app.service.store.raw_message(message['id'])
+    parts=list(parse_mime(raw).walk())
     return [{'name':item['name'],'base64':base64.b64encode(attachment_content(parts[item['index']])).decode()} for item in items]

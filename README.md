@@ -48,7 +48,7 @@ Open **Settings → Accounts** or the first-launch sign-in flow. Choose Gmail, O
 
 Password/app-password authentication is supported. Browser OAuth sign-in requires your own registered Google or Microsoft client configuration; TeleMail does not ship public OAuth client IDs.
 
-> **Check automatic cleanup after adding an account.** By default, unpinned inbox messages older than **365 days** are moved to that account's server Trash folder, which your provider may later empty. To retain all inbox mail, disable automatic cleanup or adjust the period in **Settings → Storage**.
+> **Check automatic cleanup before syncing.** Cleanup is on by default with a **365-day** retention period. It moves unpinned inbox messages to the account's server Trash only when both the message date and the server's internal date are older than the limit. Messages with an unverified server date stay in the inbox. Your provider may empty Trash. To retain all inbox mail, disable automatic cleanup in **Settings → Storage**.
 
 ### Try it from source
 

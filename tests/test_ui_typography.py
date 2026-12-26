@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 from maildesk.appearance_settings import AppearanceSettings,FIELDS
 from maildesk.appearance_theme import apply,preferences,stylesheet
+from maildesk.gtk_native import prefer_wslg_x11
 from maildesk.store import Store
 from maildesk.ui_typography import font_stylesheet
 
@@ -15,6 +16,19 @@ from maildesk.ui_typography import font_stylesheet
 # Method: Exercise real preference persistence and the production appearance lifecycle with a native API double.
 # ==========================================
 class TypographyTests(unittest.TestCase):
+    # ==========================================
+    # Function: Keep the WSLg frame workaround local to unconfigured dual-display sessions.
+    # Method: Reject explicit backends, ordinary desktops, remote displays and single-backend sessions.
+    # ==========================================
+    def test_wslg_backend_respects_system_and_user_choices(self):
+        session = {'WSL_DISTRO_NAME': 'Ubuntu', 'DISPLAY': ':0', 'WAYLAND_DISPLAY': 'wayland-0'}
+        self.assertTrue(prefer_wslg_x11(session))
+        for difference in ({'GDK_BACKEND': 'wayland'}, {'GDK_BACKEND': 'x11'},
+                           {'DISPLAY': 'localhost:10.0'}, {'XDG_SESSION_TYPE': 'wayland'},
+                           {'DISPLAY': ''}, {'WAYLAND_DISPLAY': ''}, {'WSL_DISTRO_NAME': ''}):
+            with self.subTest(difference=difference):
+                self.assertFalse(prefer_wslg_x11(session | difference))
+
     # ==========================================
     # Function: Keep borders, padding and control dimensions independent of UI font choices.
     # Method: Compare trusted style declarations including fractional font sizes and inherited text.

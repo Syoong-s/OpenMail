@@ -8,7 +8,7 @@
 
 /* ==========================================
  * Function: Launch the native Linux client from its installed or portable location.
- * Method: Resolve the ELF path and exec the system Python with an isolated module path.
+ * Method: Isolate the system Python and keep its bytecode out of the verified application tree.
  * ========================================== */
 int main(int argc, char **argv) {
     char executable[PATH_MAX], directory[PATH_MAX], payload[PATH_MAX], probe[PATH_MAX];
@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
     char **arguments = calloc((size_t)argc + 6, sizeof(char *));
     if (!arguments) return 1;
     arguments[0] = "/usr/bin/python3";
-    arguments[1] = "-I";
+    arguments[1] = "-IB";
     arguments[2] = "-c";
     arguments[3] = (char *)bootstrap;
     arguments[4] = payload;

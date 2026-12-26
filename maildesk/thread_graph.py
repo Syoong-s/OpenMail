@@ -12,7 +12,7 @@ def record_links(db,account,message):
 
 # ==========================================
 # Function: Migrate cached RFC links once without discarding physical mail copies.
-# Method: Backfill parsed metadata in batches and index both traversal directions.
+# Method: Stream reference fields from SQLite and index both traversal directions.
 # ==========================================
 def initialize_graph(db):
     db.execute('CREATE TABLE IF NOT EXISTS thread_graph_migrations(version INTEGER PRIMARY KEY)')
@@ -21,11 +21,10 @@ def initialize_graph(db):
     CREATE INDEX IF NOT EXISTS thread_links_reverse ON thread_links(account,target,source);
     CREATE INDEX IF NOT EXISTS message_rfc_identity ON messages(account,message_id);''')
     if not exists:
-        cursor=db.execute('SELECT account,parsed FROM messages')
-        while True:
-            page=cursor.fetchmany(200)
-            if not page:break
-            for row in page:record_links(db,row['account'],json.loads(row['parsed']))
+        for row in db.execute("""SELECT account,message_id,json_extract(parsed,'$.references') AS refs,
+                json_extract(parsed,'$.in_reply_to') AS replies FROM messages"""):
+            record_links(db,row['account'],{'message_id':row['message_id'],
+                'references':json.loads(row['refs'] or '[]'),'in_reply_to':json.loads(row['replies'] or '[]')})
         db.execute('INSERT OR IGNORE INTO thread_graph_migrations(version) VALUES(1)')
 
 # ==========================================
@@ -37,7 +36,7 @@ def conversation(db,message):
       SELECT ? UNION SELECT CASE WHEN l.source=c.mid THEN l.target ELSE l.source END
       FROM thread_links l JOIN component c ON (l.source=c.mid OR l.target=c.mid) WHERE l.account=? LIMIT 10000)
       SELECT m.id,m.message_id,m.sender,coalesce(d.sender_name,json_extract(m.parsed,'$.sender_name')) AS sender_name,
-      coalesce(d.recipients,json_extract(m.parsed,'$.recipients')) AS recipients,substr(m.body,1,160) AS preview,
+      coalesce(d.recipients,json_extract(m.parsed,'$.recipients')) AS recipients,coalesce(d.preview,substr(m.body,1,160)) AS preview,
       m.subject,m.timestamp,m.folder,m.account,m.seen,m.pinned,
       (m.done=1 OR m.archived=1 OR coalesce(f.special,'')='archive') AS done,
       (m.archived=1 OR coalesce(f.special,'')='archive') AS archived,m.category FROM messages m

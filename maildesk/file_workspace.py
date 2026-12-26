@@ -81,7 +81,7 @@ class DocumentWorkspace:
     # ==========================================
     def install(self,key,panel):
         if self.panel:self.panel.close(False)
-        self.panel=panel;self.active_key=key;self.g.gtk_box_pack_start(self.content,panel.root,1,1,0);self.g.gtk_widget_show_all(panel.root);tab=self.tabs[key];self.g.label(self.breadcrumb,(_tr('邮件附件') if tab['origin'] else _tr('本地文件'))+' › '+tab['name']);self.g.gtk_widget_set_tooltip_text(self.breadcrumb,tab['name'].encode());self.g.gtk_widget_set_sensitive(self.source_button,bool(panel.text_source));self.redraw_tabs()
+        self.panel=panel;self.active_key=key;self.g.gtk_box_pack_start(self.content,panel.root,1,1,0);self.g.gtk_widget_show_all(panel.root);tab=self.tabs[key];self.g.label(self.breadcrumb,(_tr('邮件附件') if tab['origin'] else _tr('本地文件'))+' › '+tab['name']);self.g.gtk_widget_set_tooltip_text(self.breadcrumb,tab['name'].encode());self.g.gtk_widget_set_sensitive(self.source_button,bool(panel.text_source) and panel.preview_kind!='text');self.redraw_tabs()
 
     # ==========================================
     # Function: Render one horizontal row of bounded filename tabs with local close icons.

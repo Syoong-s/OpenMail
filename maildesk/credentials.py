@@ -62,13 +62,12 @@ def credential_lock(account):
 
 # ==========================================
 # Function: Resolve or refresh an accepted OAuth credential before transport AUTH.
-# Method: Serialize refresh per identity, rotate tokens and retain encrypted persistence.
+# Method: Check the provider and the original session or environment before accepting rotation.
 # ==========================================
 def access_secret(account, value):
-    if account.auth!='oauth2':return value
     from .account_login import decode_oauth,encode_oauth,token_request,LoginError
     import time
-    bundle=decode_oauth(value)
+    bundle=decode_oauth(value,account)
     if bundle is None:return value
     with _session_lock:lock=_refresh_locks.setdefault(identity(account),threading.RLock())
     with lock:
@@ -76,7 +75,7 @@ def access_secret(account, value):
             current=session_secret(account)
             if not current and os.environ.get(account.secret_env)!=value:
                 raise LoginError(_tr('登录状态已更新，请重新登录'))
-            bundle=decode_oauth(current or value)
+            if current and current!=value:bundle=decode_oauth(current,account)
             if bundle is None:return current or value
             if bundle['expires_at']>time.time()+60:return bundle['access_token']
         if not bundle.get('refresh_token'):raise LoginError(_tr('邮箱授权已过期，请在账号设置中重新登录'))
@@ -87,7 +86,8 @@ def access_secret(account, value):
         encoded=encode_oauth(bundle['provider'],bundle['client_id'],token,bundle.get('client_secret',''))
         with credential_lock(account),_session_lock:
             # A concurrent logout/re-login must not resurrect an obsolete grant.
-            if session_secret(account)!=(current or value):raise LoginError(_tr('登录状态已更新，请重试'))
+            if session_secret(account)!=current or (not current and os.environ.get(account.secret_env)!=value):
+                raise LoginError(_tr('登录状态已更新，请重试'))
             saver=_refresh_savers.get(identity(account))
             if saver:saver(account,encoded)
             session_secret(account,encoded)

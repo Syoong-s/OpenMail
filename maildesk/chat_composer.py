@@ -1,15 +1,13 @@
 """Docked mail composer with one durable, contact-scoped draft identity."""
 from .i18n import text as _tr
-import base64
 import ctypes as C
 import json
-from pathlib import Path
 import time
 import uuid
 from .desktop_general import bind,P,I
 from .draft_content import has_draft_content
 from .local_mail import LOCAL_ACCOUNT
-from .mime import MAX_MESSAGE_BYTES
+from .mime import file_attachment
 
 # ==========================================
 # Function: Edit real mail in a compact persistent chat footer.
@@ -468,9 +466,8 @@ class ChatComposer:
         try:filename=self.g.choose(self.app.window,_tr('添加附件'))
         finally:self.focus_hold-=1;self.deactivated=False;self.focus_changed()
         if not filename:return
-        filename=Path(filename);size=filename.stat().st_size
-        if len(self.attachments)>=20 or size+sum(len(base64.b64decode(a['base64'])) for a in self.attachments)>MAX_MESSAGE_BYTES:raise ValueError(_tr('附件最多 20 个，总大小上限 30 MiB'))
-        self.attachments.append({'name':filename.name,'base64':base64.b64encode(filename.read_bytes()).decode()});self.refresh_chips();self.snapshot='';self.revision+=1
+        self.attachments.append(file_attachment(filename, self.attachments))
+        self.refresh_chips();self.snapshot='';self.revision+=1
 
     # ==========================================
     # Function: Display removable attachment payloads independently of bubble palettes.

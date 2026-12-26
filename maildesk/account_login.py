@@ -7,10 +7,11 @@ from .i18n import text as _tr
 import base64
 import hashlib
 import json
+import math
 import secrets
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import webbrowser
 
 PROVIDERS = {
@@ -73,13 +74,7 @@ def verify_login(account, secret, cancel=None, progress=None):
     from .transport import imap_connection, smtp_connection, checked
     from .credentials import identity
     if not secret:raise LoginError(_tr('请填写密码或完成浏览器授权'))
-    bundle=decode_oauth(secret) if account.auth=='oauth2' else None
-    if bundle:
-        allowed=[item for key,item in PROVIDERS.items() if oauth_provider(key)==bundle['provider']]
-        if not any(account.imap_host==item['imap_host'] and account.smtp_host==item['smtp_host']
-                   and account.imap_port==item['imap_port'] and account.smtp_port==item['smtp_port']
-                   and account.imap_security==item['imap_security'] and account.smtp_security==item['smtp_security'] for item in allowed):
-            raise LoginError(_tr('浏览器授权只能用于所选提供商的标准邮件服务器，请恢复邮箱模板。'))
+    bundle=decode_oauth(secret,account)
     transport_secret=bundle['access_token'] if bundle else secret
     for stage in ('imap','smtp'):
         check_cancel(cancel)
@@ -109,7 +104,7 @@ def validate_client(provider, client_id, client_secret=''):
     if provider not in OAUTH:raise LoginError(_tr('此邮箱模板不支持浏览器授权'))
     if not isinstance(client_id,str) or not client_id.strip() or len(client_id)>512 or any(c.isspace() for c in client_id):
         raise LoginError(_tr('请先配置此应用自己的 OAuth Client ID'))
-    if len(client_secret)>4096:raise LoginError(_tr('OAuth 应用配置无效'))
+    if not isinstance(client_secret,str) or len(client_secret)>4096:raise LoginError(_tr('OAuth 应用配置无效'))
     return client_id.strip()
 
 # ==========================================
@@ -127,21 +122,36 @@ def import_google_client(path):
     except (KeyError,TypeError,ValueError):raise LoginError(_tr('请选择 Google 桌面应用的客户端 JSON')) from None
 
 # ==========================================
+# Function: Keep OAuth token exchanges on the configured provider endpoint.
+# Method: Stop redirect processing before urllib opens another connection.
+# ==========================================
+class NoTokenRedirect(HTTPRedirectHandler):
+    # ==========================================
+    # Function: Reject a redirect response without forwarding a credential.
+    # Method: Close its stream and expose only a fixed error message.
+    # ==========================================
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        fp.close()
+        raise LoginError(_tr('OAuth 令牌地址发生异常跳转'))
+
+# ==========================================
 # Function: Exchange a code or refresh token without logging secrets or response bodies.
-# Method: POST a bounded form to the fixed HTTPS endpoint with normal certificate checks.
+# Method: POST to the fixed HTTPS endpoint with certificate checks and no redirects.
 # ==========================================
 def token_request(provider, values):
     if provider not in OAUTH:raise LoginError(_tr('OAuth 提供商无效'))
     request=Request(OAUTH[provider]['token'],data=urlencode(values).encode(),
                     headers={'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'})
     try:
-        with urlopen(request,timeout=20) as response:
+        with build_opener(NoTokenRedirect()).open(request,timeout=20) as response:
             if response.geturl()!=OAUTH[provider]['token']:raise LoginError(_tr('OAuth 令牌地址发生异常跳转'))
             raw=response.read(65537)
         if len(raw)>65536:raise LoginError(_tr('OAuth 响应过大'))
         result=json.loads(raw)
         if not isinstance(result,dict) or not isinstance(result.get('access_token'),str) or not result['access_token']:
             raise LoginError(_tr('授权未返回可用的访问令牌，请重新登录'))
+        if 'refresh_token' in result and (not isinstance(result['refresh_token'],str) or not result['refresh_token']):
+            raise LoginError(_tr('已保存的授权无效，请重新登录'))
         expires=float(result.get('expires_in',3600))
         if not 0<expires<=31536000:raise LoginError(_tr('OAuth 令牌有效期无效'))
         return {**result,'expires_at':time.time()+expires}
@@ -161,17 +171,24 @@ def encode_oauth(provider, client_id, token, client_secret=''):
 
 # ==========================================
 # Function: Recognize and validate a persisted OAuth credential envelope.
-# Method: Keep legacy raw access tokens and passwords distinct from refreshable bundles.
+# Method: Validate expiry and bind browser grants to the provider's TLS templates before use.
 # ==========================================
-def decode_oauth(value):
+def decode_oauth(value,account=None):
     if not isinstance(value,str) or not value.startswith(TOKEN_PREFIX):return None
     try:
         data=json.loads(value[len(TOKEN_PREFIX):]);validate_client(data['provider'],data['client_id'],data.get('client_secret',''))
         if not isinstance(data['access_token'],str) or not data['access_token']:raise ValueError()
         if not isinstance(data.get('refresh_token',''),str):raise ValueError()
-        float(data['expires_at'])
-        return data
+        data['expires_at']=float(data['expires_at'])
+        if not math.isfinite(data['expires_at']):raise ValueError()
     except Exception:raise LoginError(_tr('已保存的授权无效，请重新登录')) from None
+    if account is not None:
+        fields=('imap_host','imap_port','imap_security','smtp_host','smtp_port','smtp_security')
+        if account.auth!='oauth2' or not any(
+                oauth_provider(key)==data['provider'] and all(getattr(account,field)==item[field] for field in fields)
+                for key,item in PROVIDERS.items()):
+            raise LoginError(_tr('浏览器授权只能用于所选提供商的标准邮件服务器，请恢复邮箱模板。'))
+    return data
 
 # ==========================================
 # Function: Obtain explicit provider consent using a one-use native loopback callback.
@@ -191,18 +208,25 @@ def browser_authorize(provider, client_id, email='', client_secret='', cancel=No
     class Callback(BaseHTTPRequestHandler):
         # ==========================================
         # Function: Handle a single provider callback without rendering untrusted data.
-        # Method: Verify path/state and send a fixed local completion page.
+        # Method: Verify the exact loopback authority, state and a single code or denial.
         # ==========================================
         def do_GET(self):
-            query=urlsplit(self.path);params=parse_qs(query.query,keep_blank_values=True)
-            valid=(query.path==path and params.get('state')==[state] and not result
-                   and ((len(params.get('code',[]))==1 and 0<len(params['code'][0])<=8192) or len(params.get('error',[]))==1))
+            try:
+                query=urlsplit(self.path)
+                params=parse_qs(query.query,keep_blank_values=True,max_num_fields=32)
+            except ValueError:
+                self.send_error(400,'Invalid callback');return
+            valid=(self.headers.get_all('Host')==[authority] and not query.scheme and not query.netloc
+                   and query.path==path and not query.fragment and params.get('state')==[state] and not result
+                   and (('error' not in params and len(params.get('code',[]))==1 and 0<len(params['code'][0])<=8192)
+                        or ('code' not in params and len(params.get('error',[]))==1)))
             if not valid:
                 self.send_error(400,'Invalid callback');return
             if 'error' in params:result['error']=True
             else:result['code']=params['code'][0]
             body=b'<!doctype html><meta charset="utf-8"><title>TeleMail</title><p>Authorization received. Return to TeleMail to finish signing in.</p>'
             self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8')
+            self.send_header('Referrer-Policy','no-referrer')
             self.send_header('Cache-Control','no-store');self.send_header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'")
             self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
         # ==========================================
@@ -227,7 +251,8 @@ def browser_authorize(provider, client_id, email='', client_secret='', cancel=No
         # ==========================================
         def handle_error(self,*unused):pass
     server=LoopbackServer(('127.0.0.1',0),Callback);server.timeout=.15
-    redirect='http://'+('127.0.0.1' if provider=='google' else 'localhost')+':'+str(server.server_port)+path
+    authority=('127.0.0.1' if provider=='google' else 'localhost')+':'+str(server.server_port)
+    redirect='http://'+authority+path
     values={'client_id':client_id,'redirect_uri':redirect,'response_type':'code',
             'scope':OAUTH[provider]['scope'],'state':state,'code_challenge':challenge,
             'code_challenge_method':'S256','login_hint':email,'prompt':'select_account'}

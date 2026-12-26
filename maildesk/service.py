@@ -1,7 +1,6 @@
 """Application service coordinating protocol adapters, cache and background work."""
 from .i18n import text as _tr
 import base64
-import binascii
 import threading
 import time
 from email.utils import make_msgid
@@ -10,7 +9,7 @@ import json
 from .operation_gate import OperationGate
 
 from . import transport
-from .mime import MAX_MESSAGE_BYTES, compose
+from .mime import MAX_MESSAGE_BYTES, attachment_size, compose, queued_sender
 from .store import Store
 from .classifier import CATEGORIES
 from .organization import OrganizationService
@@ -71,18 +70,23 @@ class MailService(OrganizationService):
 
     # ==========================================
     # Function: Poll mail and submit due jobs while the app runs.
-    # Method: A single loop isolates failures per account and persists delivery states.
+    # Method: Isolate sync and delivery failures so one transient cache error cannot stop both workers.
     # ==========================================
     def run(self):
         next_sync = 0
         while not self.stop_event.is_set():
             if time.monotonic() >= next_sync or self.sync_event.is_set():
                 self.sync_event.clear()
-                self.sync()
+                try:
+                    self.sync()
+                    self.status.pop('sync_error', None)
+                except Exception:
+                    self.status['sync_error'] = _tr('后台同步中断，将在下次同步时重试')
                 next_sync = time.monotonic() + self.interval
             try:
                 while not self.stop_event.is_set() and self.process_one():
                     pass
+                self.status.pop('worker_error', None)
             except Exception:
                 self.status['worker_error'] = _tr('本地发件队列处理失败，请检查磁盘和数据目录；处理中任务不会自动重发')
             self.sync_event.wait(1)
@@ -112,7 +116,9 @@ class MailService(OrganizationService):
                         self.status['accounts'][account.id] = {'ok': False, 'error': _tr('同步失败，请检查网络、TLS、服务器设置或在账号设置中更新登录')}
                 from .desktop_preferences import cached_attachments
                 try:
-                    if not interrupted:cached_attachments(self.store,should_yield=self.sync_should_yield)
+                    if not interrupted:
+                        cached_attachments(self.store,should_yield=self.sync_should_yield)
+                        self.status.pop('attachment_cache_error',None)
                 except (OSError,ValueError):self.status['attachment_cache_error']=_tr('附件缓存失败，请检查本机存储；原始邮件保留')
                 if not interrupted:self.status['last_sync'] = time.time()
             finally:
@@ -176,7 +182,7 @@ class MailService(OrganizationService):
 
     # ==========================================
     # Function: Save or enqueue a composed message.
-    # Method: Validate MIME before persisting; preserve explicit user send intent.
+    # Method: Validate before decoding, serialize once and commit draft and delivery content together.
     # ==========================================
     def compose(self, payload, send=False):
         account_id = payload.get('account', '')
@@ -206,36 +212,29 @@ class MailService(OrganizationService):
         draft['remind_at']=reminder
         draft['done_after_send']=bool(payload.get('done_after_send',self.store.preference('done_after_reply',False)))
         draft['request_receipt']=bool(payload.get('request_receipt',self.store.preference('request_receipt',False)))
-        attachments = []
         stored = payload.get('attachments', [])
-        if not isinstance(stored, list) or len(stored) > 20:
-            raise ValueError(_tr('每封邮件最多 20 个附件'))
-        for item in stored:
-            if not isinstance(item.get('name'), str) or not isinstance(item.get('base64'), str):
-                raise ValueError(_tr('附件格式无效'))
-            try:
-                data = base64.b64decode(item['base64'], validate=True)
-            except (ValueError, binascii.Error):
-                raise ValueError(_tr('附件编码无效')) from None
-            attachments.append({'name': Path(item['name']).name, 'data': data})
+        attachment_size(stored)
+        draft['attachments'] = [{'name': item['name'], 'base64': item['base64']} for item in stored]
         due = float(payload.get('due') or time.time())
         if not 0 <= due <= time.time() + 366 * 86400:
             raise ValueError(_tr('定时发送日期无效，最多提前一年'))
         if send and reminder and reminder<=due:raise ValueError(_tr('未回复提醒时间应晚于发送时间'))
-        message, targets = (None, None)
+        delivery = None
         if send:
+            if sum(len(item['base64']) for item in stored) > MAX_MESSAGE_BYTES:
+                raise ValueError(_tr('邮件和附件总大小超过 30 MiB'))
             from email.utils import formataddr
             account=self.accounts[account_id]
             sender=formataddr((account.display_name,account.email)) if account.display_name else account.email
             from .composer_options import outgoing_options
             prepared=outgoing_options(self.store,account,draft)
-            message, targets = compose(sender, {**prepared, 'attachments': attachments}, make_msgid())
-        if sum(len(a['data']) for a in attachments) > MAX_MESSAGE_BYTES:
-            raise ValueError(_tr('附件过大'))
-        identity = self.store.save_draft(account_id, {**draft, 'attachments': stored}, payload.get('id'))
-        if send:
-            self.store.enqueue(identity, message.as_bytes(), targets, str(message['Message-ID']), due)
-            self.store.set_preference('last_from_account',account_id)
+            attachments = ({'name': Path(item['name']).name, 'data': base64.b64decode(item['base64'], validate=True)}
+                           for item in draft['attachments'])
+            message_id = make_msgid()
+            raw, targets = compose(sender, {**prepared, 'attachments': attachments}, message_id, serialized=True)
+            draft['sender_email'] = account.email
+            delivery = (raw, targets, message_id, due)
+        identity = self.store.save_draft(account_id, draft, payload.get('id'), delivery=delivery)
         return {'id': identity, 'state': 'queued' if send else 'draft'}
 
     # ==========================================
@@ -252,6 +251,10 @@ class MailService(OrganizationService):
         if account is None:
             self.store.finish(job['id'], 'failed', _tr('账户不在当前配置中，邮件未投递'))
             return True
+        sender = job['sender_email'] or queued_sender(job['raw'])
+        if sender != account.email:
+            self.store.finish(job['id'], 'failed', _tr('发件账号已变更或无法核实，邮件未投递'))
+            return True
         try:
             refused = transport.deliver(account, job['raw'], json.loads(job['envelope']))
         except transport.DeliveryError as error:
@@ -266,13 +269,12 @@ class MailService(OrganizationService):
         self.store.finish(job['id'], state, error, _tr('保存副本中'))
         try:
             sent_id=self.store.ingest(account.id, '@sent', 'local', job['id'], job['raw'], seen=True)
-            draft=json.loads(job['draft'])
-            if draft.get('remind_at'):self.store.organize(sent_id,reminder=max(draft['remind_at'],time.time()+1))
-            source=draft.get('reply_source')
-            if state=='sent' and source and draft.get('done_after_send'):
+            if job['remind_at']:self.store.organize(sent_id,reminder=max(job['remind_at'],time.time()+1))
+            source=job['reply_source']
+            if state=='sent' and source and job['done_after_send']:
                 original=self.store.get(source)
                 if original['account']==account.id:
-                    members=self.store.thread(source)
+                    members=self.store.thread(source,message=original)
                     for row in members:
                         if row['folder']!='@sent':self.move_message(row['id'],special='archive')
             copy_status = transport.append_sent(account, job['raw'])

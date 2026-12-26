@@ -182,6 +182,91 @@ class SyncPerformanceTests(unittest.TestCase):
         provider=Provider(3);provider.boxes['INBOX']['2']['size']=MAX_MESSAGE_BYTES+1
         with patch('maildesk.transport.imap_connection',provider.connection):result=transport.sync_account(self.account,self.store)
         self.assertEqual((result['imported'],result['skipped_large']),(2,1));self.assertTrue(all('2' not in row[1].split(',') for row in provider.commands if row[0]=='FETCH' and 'BODY.PEEK[]' in row[-1]))
+
+    # ==========================================
+    # Function: Resume older mail when a full poll's newest sources exceed the local size limit.
+    # Method: Reopen the database and verify both skipped UIDs stay out of body downloads.
+    # ==========================================
+    def test_oversized_mail_does_not_starve_backfill(self):
+        from maildesk.mime import MAX_MESSAGE_BYTES
+        provider = Provider(4)
+        for uid in ('3', '4'):
+            provider.boxes['INBOX'][uid]['size'] = MAX_MESSAGE_BYTES + 1
+        with patch('maildesk.transport.imap_connection', provider.connection):
+            first = transport.sync_account(self.account, self.store, limit=2)
+            self.assertEqual(first['skipped_large'], 2)
+            self.store = Store(self.store.path)
+            transport.sync_account(self.account, self.store, limit=2)
+        self.assertEqual(self.store.list_messages()['total'], 2)
+        self.assertFalse(any(set(row[1].split(',')) & {'3', '4'} for row in provider.commands
+                             if row[0] == 'FETCH' and 'RFC822.SIZE' not in row[-1]))
+
+    # ==========================================
+    # Function: Never interpret an incomplete SEARCH as evidence that the mailbox is empty.
+    # Method: Send missing, ambiguous and invalid snapshots before a legitimate empty result.
+    # ==========================================
+    def test_search_requires_authoritative_snapshot(self):
+        from contextlib import nullcontext
+        provider = Provider(1)
+        identity = self.store.ingest('test', 'INBOX', '77', '1', provider.boxes['INBOX']['1']['raw'])
+        session = Session(provider)
+        with patch('maildesk.transport.imap_connection', return_value=nullcontext(session)):
+            for malformed in ([None], [], [b'', b'1'], [b'0'], [b'4294967296'], [b'abc']):
+                with self.subTest(snapshot=malformed), patch.object(session, 'uid', return_value=('OK', malformed)):
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        transport.sync_account(self.account, self.store)
+                    self.assertFalse(self.store.state(identity)['remote_gone'])
+            provider.boxes['INBOX'].clear()
+            transport.sync_account(self.account, self.store)
+        self.assertTrue(self.store.state(identity)['remote_gone'])
+
+    # ==========================================
+    # Function: Handle mixed-case IMAP atoms even if attributes follow a body literal.
+    # Method: Return the split imaplib shape and ensure a body cannot supply its own flags.
+    # ==========================================
+    def test_fetch_attributes_after_literal(self):
+        provider = Provider(1)
+        client = Session(provider)
+        original = client.uid
+
+        # ==========================================
+        # Function: Place UID and FLAGS after a reported message literal.
+        # Method: Reuse the actual size response and change only the order of FETCH attributes.
+        # ==========================================
+        def body_first(command, *args):
+            if 'BODY.PEEK[]' in str(args):
+                data = provider.boxes['INBOX']['1']['raw']
+                return 'OK', [(b'1 (BODY[] {' + str(len(data)).encode() + b'}', data),
+                              b' uId 1 fLaGs (\\sEEn \\Flagged))']
+            return original(command, *args)
+
+        with patch.object(client, 'uid', side_effect=body_first):
+            self.assertEqual(fetch_new(client, self.store, 'test', 'INBOX', '77', ['1']), (1, 0))
+        self.assertTrue(self.store.list_messages()['items'][0]['seen'])
+        self.assertEqual(transport.flag_rows([b'1 (Uid 2 Flags (\\seen))']), {'2': True})
+
+    # ==========================================
+    # Function: Keep unchanged polls from writing every cached row or invalidating UI lists.
+    # Method: Detect even identical-value writes with an independent SQLite trigger.
+    # ==========================================
+    def test_idle_sync_preserves_revisions_and_message_rows(self):
+        provider = Provider(10)
+        with patch('maildesk.transport.imap_connection', provider.connection):
+            transport.sync_account(self.account, self.store)
+            with self.store.db() as db:
+                db.executescript('''CREATE TABLE audit_writes(id TEXT);
+                    CREATE TRIGGER audit_messages AFTER UPDATE ON messages BEGIN
+                    INSERT INTO audit_writes VALUES(new.id); END;''')
+                previous = dict(db.execute('SELECT topic,value FROM navigation_revision'))
+            transport.sync_account(self.account, self.store)
+            with self.store.db() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM audit_writes').fetchone()[0], 0)
+                self.assertEqual(dict(db.execute('SELECT topic,value FROM navigation_revision')), previous)
+            provider.boxes['INBOX']['2']['flags'] = {b'\\seen', b'\\flagged'}
+            transport.sync_account(self.account, self.store)
+            with self.store.db() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM audit_writes').fetchone()[0], 1)
+                self.assertEqual(tuple(db.execute("SELECT seen,pinned FROM messages WHERE uid='2'").fetchone()), (1, 1))
     # ==========================================
     # Function: Reject a MIME literal carrying an unrelated UID before importing any wrongly identified source.
     # Method: Feed a tagged-OK malicious response with missing requested UID and verify the cache remains empty.

@@ -1,10 +1,22 @@
 """Small typed GTK 3 C-ABI adapter using only Python's standard library."""
 from .i18n import text as _tr
 import ctypes as C
+import os
 from pathlib import Path
 import sys
 
 P, I, U, S = C.c_void_p, C.c_int, C.c_uint, C.c_char_p
+
+# ==========================================
+# Function: Prefer the responsive display in the default dual-backend WSLg session.
+# Method: Respect user and desktop selections and exclude ordinary Linux and forwarded X displays.
+# ==========================================
+def prefer_wslg_x11(environment):
+    return (bool(environment.get('WSL_DISTRO_NAME'))
+            and not environment.get('GDK_BACKEND')
+            and environment.get('XDG_SESSION_TYPE', '') in ('', 'tty')
+            and environment.get('DISPLAY') in (':0', ':0.0')
+            and environment.get('WAYLAND_DISPLAY') == 'wayland-0')
 
 # ==========================================
 # Function: Read GLib-owned error messages safely.
@@ -34,6 +46,12 @@ class GtkNative:
     def __init__(self):
         from .platform_native import load_library
         self.libs = {name:load_library(name) for name in ('gtk','gdk','object','gio','glib','pixbuf')}
+        if (sys.platform == 'linux' and prefer_wslg_x11(os.environ)
+                and Path('/mnt/wslg/.X11-unix/X0').is_socket()):
+            backends = self.libs['gdk'].gdk_set_allowed_backends
+            backends.argtypes = [S]
+            backends.restype = None
+            backends(b'x11,*')
         self.callbacks = {}
         signatures = {
             'gtk': {

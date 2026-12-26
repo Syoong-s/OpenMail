@@ -3,14 +3,49 @@ from .i18n import text as _tr
 from datetime import datetime, timezone
 from email import policy
 from email.message import EmailMessage
-from email.parser import BytesParser
+from email.feedparser import BytesFeedParser
+from email.parser import BytesHeaderParser
 from email.utils import format_datetime, getaddresses, make_msgid, parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
+from pathlib import Path
+import base64
 import hashlib
 import mimetypes
 import re
 
 MAX_MESSAGE_BYTES = 30 * 1024 * 1024
+MIME_CHUNK_BYTES = 64 * 1024
+
+# ==========================================
+# Function: Parse a bounded message without a whole-message Unicode copy or newline translation.
+# Method: Feed the standard byte parser in chunks so it handles split lines and MIME boundaries.
+# ==========================================
+def parse_mime(raw):
+    if len(raw) > MAX_MESSAGE_BYTES:
+        raise ValueError(_tr('邮件超过 30 MiB 上限'))
+    parser = BytesFeedParser(policy=policy.default)
+    for start in range(0, len(raw), MIME_CHUNK_BYTES):
+        parser.feed(raw[start:start + MIME_CHUNK_BYTES])
+    return parser.close()
+
+# ==========================================
+# Function: Recover the intended sender of an older queued job that has no saved account address.
+# Method: Read only a bounded, complete header and require exactly one unambiguous From mailbox.
+# ==========================================
+def queued_sender(raw):
+    if not isinstance(raw, bytes):
+        return None
+    end = re.search(rb'\r?\n\r?\n', raw[:256 * 1024])
+    if not end:
+        return None
+    try:
+        header = BytesHeaderParser(policy=policy.default).parsebytes(raw[:end.end()])
+        values = header.get_all('From', [])
+        if len(values) == 1 and not values[0].defects and len(values[0].addresses) == 1:
+            return values[0].addresses[0].addr_spec
+    except (LookupError, ValueError, TypeError, IndexError, RecursionError):
+        pass
+    return None
 
 # ==========================================
 # Function: Convert HTML mail into inert readable text.
@@ -79,26 +114,46 @@ def attachment_content(part):
     return str(payload or '').encode('utf-8')
 
 # ==========================================
-# Function: Parse an RFC message into the local canonical model.
-# Method: Decode MIME and references, retain inert text and attachment descriptors.
+# Function: Measure ordinary incoming Base64 attachments without decoding the full file.
+# Method: Count validated transport characters and padding, falling back for malformed or nested MIME.
 # ==========================================
-def parse_message(raw):
-    if len(raw) > MAX_MESSAGE_BYTES:
-        raise ValueError(_tr('邮件超过 30 MiB 上限'))
-    msg = BytesParser(policy=policy.default).parsebytes(raw)
-    sender_name, sender = parseaddr(str(msg.get('From', '')))
-    attachments, excluded = [], set()
+def attachment_length(part):
+    if not part.is_multipart() and str(part.get('Content-Transfer-Encoding','')).strip().lower()=='base64':
+        value=part.get_payload()
+        if isinstance(value,str) and re.fullmatch(r'[a-zA-Z0-9+/\r\n]*+={0,2}[\r\n]*+',value):
+            length=len(value)-value.count('\n')-value.count('\r')
+            if length%4==0:
+                return length//4*3-value.count('=')
+    return len(attachment_content(part))
+
+# ==========================================
+# Function: Enumerate user-visible attachments for indexing and downloads.
+# Method: Preserve walk indices but exclude the contents of a forwarded attachment.
+# ==========================================
+def attachment_parts(msg):
+    excluded = set()
     for index, part in enumerate(msg.walk()):
         if id(part) in excluded:
             continue
         name = part.get_filename()
         if name or part.get_content_disposition() == 'attachment':
-            attachments.append({'index': index, 'name': name or 'attachment', 'type': part.get_content_type(), 'size': len(attachment_content(part))})
-            excluded.update(id(child) for child in list(part.walk())[1:])
+            yield index, part, name or 'attachment'
+            if part.is_multipart():
+                excluded.update(id(child) for child in part.walk())
+
+# ==========================================
+# Function: Parse an RFC message into the local canonical model.
+# Method: Decode MIME and references, retain inert text and attachment descriptors.
+# ==========================================
+def parse_message(raw):
+    msg = parse_mime(raw)
+    sender_name, sender = parseaddr(str(msg.get('From', '')))
+    attachments = [{'index': index, 'name': name, 'type': part.get_content_type(), 'size': attachment_length(part)}
+                   for index, part, name in attachment_parts(msg)]
     html_part=msg.get_body(preferencelist=('html',))
     html_body=part_text(html_part) if html_part is not None else ''
     selected = msg.get_body(preferencelist=('plain', 'html'))
-    body = part_text(selected) if selected is not None else ''
+    body = html_body if selected is html_part else part_text(selected) if selected is not None else ''
     if selected is not None and selected.get_content_type() == 'text/html':
         extractor = TextExtractor()
         extractor.feed(body)
@@ -136,10 +191,48 @@ def addresses(value):
     return [address for _, address in parsed]
 
 # ==========================================
-# Function: Compose standards-based outgoing mail.
-# Method: Build UTF-8 MIME with stable Message-ID, reply headers and attachments.
+# Function: Check a draft's attachment count, transfer encoding and aggregate decoded size.
+# Method: Compute exact lengths from validated Base64 padding without retaining decoded files.
 # ==========================================
-def compose(sender, draft, message_id=None):
+def attachment_size(items):
+    if not isinstance(items, list) or len(items) > 20:
+        raise ValueError(_tr('每封邮件最多 20 个附件'))
+    total = 0
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get('name'), str) or not isinstance(item.get('base64'), str):
+            raise ValueError(_tr('附件格式无效'))
+        if any(c in item['name'] for c in '\r\n\x00'):
+            raise ValueError(_tr('附件格式无效'))
+        encoded = item['base64']
+        padding = 2 if encoded.endswith('==') else int(encoded.endswith('='))
+        total += len(encoded) // 4 * 3 - padding
+        if total > MAX_MESSAGE_BYTES:
+            raise ValueError(_tr('附件过大'))
+        if len(encoded) % 4 or not re.fullmatch(r'[A-Za-z0-9+/]*={0,2}', encoded):
+            raise ValueError(_tr('附件编码无效'))
+    return total
+
+# ==========================================
+# Function: Read a single user-selected file within the remaining compose budget.
+# Method: Check size before opening and cap the actual read even if the file grows.
+# ==========================================
+def file_attachment(filename, items):
+    path = Path(filename)
+    remaining = MAX_MESSAGE_BYTES - attachment_size(items)
+    size = path.stat().st_size
+    if len(items) >= 20 or not path.is_file() or size > remaining:
+        raise ValueError(_tr('附件最多 20 个，总大小上限 30 MiB'))
+    with path.open('rb') as source:
+        data = source.read(size + 1)
+    if len(data) != size:
+        raise ValueError(_tr('读取时附件大小发生变化，请重新选择文件'))
+    return {'name': path.name, 'base64': base64.b64encode(data).decode('ascii')}
+
+# ==========================================
+# Function: Compose standards-based outgoing mail.
+# Method: Serialize the final wire representation once for size checking and optional durable submission.
+# ==========================================
+def compose(sender, draft, message_id=None, *, serialized=False):
     from .reply_history import with_history
     draft=with_history(draft)
     targets = addresses(draft.get('to', ''))
@@ -165,6 +258,8 @@ def compose(sender, draft, message_id=None):
         content_type = mimetypes.guess_type(attachment['name'])[0] or 'application/octet-stream'
         maintype, subtype = content_type.split('/', 1)
         msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=attachment['name'])
-    if len(msg.as_bytes()) > MAX_MESSAGE_BYTES:
+        del data, attachment
+    raw = msg.as_bytes()
+    if len(raw) > MAX_MESSAGE_BYTES:
         raise ValueError(_tr('邮件和附件总大小超过 30 MiB'))
-    return msg, list(dict.fromkeys(targets + cc + bcc))
+    return (raw if serialized else msg), list(dict.fromkeys(targets + cc + bcc))

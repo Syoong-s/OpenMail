@@ -1,6 +1,5 @@
 """Local RFC 8098 displayed-MDN correlation; no remote pixels or tracking server."""
-from email import policy
-from email.parser import BytesParser
+from .mime import parse_mime
 from email.utils import getaddresses
 import json
 import time
@@ -11,7 +10,7 @@ import time
 # ==========================================
 def ingest_report(store, account, identity, raw):
     if b'disposition-notification' not in raw[:8192].lower():return
-    message=BytesParser(policy=policy.default).parsebytes(raw)
+    message=parse_mime(raw)
     if message.get_content_type()!='multipart/report' or message.get_param('report-type')!='disposition-notification':return
     for part in message.iter_parts():
         if part.get_content_type()!='message/disposition-notification':continue
@@ -24,7 +23,7 @@ def ingest_report(store, account, identity, raw):
         senders={address.casefold() for _,address in getaddresses([str(message.get('From',''))])}
         if recipient not in senders:continue
         with store.db() as db:
-            job=db.execute("SELECT id,envelope,draft FROM jobs WHERE account=? AND message_id=? AND state IN ('sent','partial')",(account,original)).fetchone()
+            job=db.execute("""SELECT id,envelope FROM jobs WHERE account=? AND message_id=?
+                AND state IN ('sent','partial') AND json_extract(draft,'$.request_receipt')=1""",(account,original)).fetchone()
             if not job or recipient not in {str(value).casefold() for value in json.loads(job['envelope'] or '[]')}:continue
-            if not json.loads(job['draft']).get('request_receipt'):continue
             db.execute('INSERT OR IGNORE INTO read_receipts VALUES(?,?,?,?)',(job['id'],recipient,time.time(),identity))

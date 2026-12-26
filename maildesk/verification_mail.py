@@ -10,11 +10,25 @@ QUOTE=re.compile(r'^\s*(?:>|[-_]{3,}\s*(?:original|forwarded|原始|转发)|(?:f
 CANDIDATE=re.compile(r'(?<![A-Z0-9@])(?:\d{3}[\s-]\d{3}|[A-Z0-9]{4,10})(?![A-Z0-9@])',re.I)
 
 # ==========================================
+# Function: Skip regex scans when none of the required CODE_CUE fragments can occur.
+# Method: Accept both Chinese forms and conservative English fragments, including Unicode I variants in PIN.
+# ==========================================
+def possible_code_cue(text):
+    if '码' in text or '碼' in text:
+        return True
+    folded = text.casefold()
+    return ('code' in folded or 'otp' in folded or 'password' in folded
+            or 'pi' in folded or 'p\u0131' in folded)
+
+
+# ==========================================
 # Function: Distinguish delivered authentication codes from general notification/tutorial mail.
 # Method: Bound current-message text, ignore quoted history and combine a short token with nearby authentication/delivery cues.
 # ==========================================
 def verification_reason(message):
-    subject=unicodedata.normalize('NFKC',str(message.get('subject',''))[:512]);body=unicodedata.normalize('NFKC',str(message.get('body',''))[:16000]);quote=QUOTE.search(body)
+    subject=unicodedata.normalize('NFKC',str(message.get('subject',''))[:512]);body=unicodedata.normalize('NFKC',str(message.get('body',''))[:16000])
+    if not (possible_code_cue(subject) or possible_code_cue(body)):return ''
+    quote=QUOTE.search(body)
     if quote:body=body[:quote.start()]
     if TOPIC.search(subject):return ''
     if re.match(r'\s*(?:re|fw|fwd|回复|转发)\s*[:：]',subject,re.I) and not DELIVERY_CUE.search(body):return ''

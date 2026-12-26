@@ -182,5 +182,12 @@ def ask_credential(app, account):
     from .desktop_signin import account_signin
     return account_signin(app,account)
 
-# Preserve the original import path while keeping composer-specific behavior isolated.
-from .composer_window import Composer
+# ==========================================
+# Function: Preserve the original Composer import path in either module import order.
+# Method: Resolve the compatibility export only after the shared Form class is available.
+# ==========================================
+def __getattr__(name):
+    if name == 'Composer':
+        from .composer_window import Composer
+        return Composer
+    raise AttributeError(name)

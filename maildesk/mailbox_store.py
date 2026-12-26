@@ -18,7 +18,8 @@ class OrganizationStore:
     def migrate_organization(self, db):
         additions = {
             'folders': {'delimiter': "TEXT DEFAULT '/'", 'flags': "TEXT NOT NULL DEFAULT '[]'", 'special': "TEXT NOT NULL DEFAULT ''", 'subscribed': 'INTEGER NOT NULL DEFAULT 1', 'selectable': 'INTEGER NOT NULL DEFAULT 1', 'favorite': 'INTEGER NOT NULL DEFAULT 0', 'color': "TEXT NOT NULL DEFAULT ''", 'present': 'INTEGER NOT NULL DEFAULT 1', 'remote_total':'INTEGER', 'remote_unread':'INTEGER'},
-            'messages': {'snoozed_until': 'REAL NOT NULL DEFAULT 0', 'reminder': 'REAL NOT NULL DEFAULT 0', 'aside': 'INTEGER NOT NULL DEFAULT 0', 'done': 'INTEGER NOT NULL DEFAULT 0', 'trashed': 'INTEGER NOT NULL DEFAULT 0', 'spam': 'INTEGER NOT NULL DEFAULT 0'}}
+            'messages': {'snoozed_until': 'REAL NOT NULL DEFAULT 0', 'reminder': 'REAL NOT NULL DEFAULT 0', 'aside': 'INTEGER NOT NULL DEFAULT 0', 'done': 'INTEGER NOT NULL DEFAULT 0', 'trashed': 'INTEGER NOT NULL DEFAULT 0', 'spam': 'INTEGER NOT NULL DEFAULT 0',
+                         'received_at': 'REAL'}}
         for table, columns in additions.items():
             existing = {r['name'] for r in db.execute(f'PRAGMA table_info({table})')}
             for column, definition in columns.items():
@@ -70,21 +71,29 @@ class OrganizationStore:
 
     # ==========================================
     # Function: Retain an authoritative LIST/LSUB folder snapshot.
-    # Method: Upsert server metadata while preserving user favorites and generation IDs.
+    # Method: Diff the folder snapshot so unchanged polls preserve UI revisions, favorites and UID generations.
     # ==========================================
     def save_folders(self, account, folders):
         with self.db() as db:
-            db.execute('UPDATE folders SET present=0 WHERE account=?', (account,))
+            db.execute('BEGIN IMMEDIATE')
+            missing = {row[0] for row in db.execute('SELECT folder FROM folders WHERE account=? AND present=1', (account,))}
             for item in folders:
-                db.execute('''INSERT INTO folders(account,folder,validity,delimiter,flags,special,subscribed,selectable,present)
-                    VALUES(?,?,'',?,?,?,?,?,1) ON CONFLICT(account,folder) DO UPDATE SET
+                missing.discard(item['name'])
+                db.execute('''INSERT INTO folders(account,folder,validity,delimiter,flags,special,subscribed,selectable,present,remote_total,remote_unread)
+                    VALUES(?,?,'',?,?,?,?,?,1,?,?) ON CONFLICT(account,folder) DO UPDATE SET
                     delimiter=excluded.delimiter, flags=excluded.flags, special=excluded.special,
-                    subscribed=excluded.subscribed,selectable=excluded.selectable,present=1''',
-                    (account,item['name'],item.get('delimiter','/'),json.dumps(item.get('flags',[])),item.get('special',''),int(item.get('subscribed',True)),int(item.get('selectable',True))))
-                db.execute('UPDATE folders SET remote_total=?,remote_unread=? WHERE account=? AND folder=?',(item.get('remote_total'),item.get('remote_unread'),account,item['name']))
-            db.execute('''UPDATE messages SET remote_gone=1 WHERE account=? AND folder NOT LIKE '@%'
-                AND id NOT IN (SELECT message FROM pending_moves)
-                AND folder IN (SELECT folder FROM folders WHERE account=? AND present=0)''', (account,account))
+                    subscribed=excluded.subscribed,selectable=excluded.selectable,present=1,
+                    remote_total=excluded.remote_total,remote_unread=excluded.remote_unread
+                    WHERE (delimiter,flags,special,subscribed,selectable,present,remote_total,remote_unread)
+                    IS NOT (excluded.delimiter,excluded.flags,excluded.special,excluded.subscribed,excluded.selectable,
+                            1,excluded.remote_total,excluded.remote_unread)''',
+                    (account,item['name'],item.get('delimiter','/'),json.dumps(item.get('flags',[])),item.get('special',''),
+                     int(item.get('subscribed',True)),int(item.get('selectable',True)),item.get('remote_total'),item.get('remote_unread')))
+            if missing:
+                db.executemany('UPDATE folders SET present=0 WHERE account=? AND folder=?', ((account,name) for name in missing))
+                db.execute('''UPDATE messages SET remote_gone=1 WHERE account=? AND folder NOT LIKE '@%' AND remote_gone=0
+                    AND id NOT IN (SELECT message FROM pending_moves)
+                    AND folder IN (SELECT folder FROM folders WHERE account=? AND present=0)''', (account,account))
 
     # ==========================================
     # Function: List folders with cached unread and total badges.
@@ -100,15 +109,15 @@ class OrganizationStore:
 
     # ==========================================
     # Function: Find a special-use folder advertised or selected for an account.
-    # Method: Prefer explicit user mapping, then LIST special-use metadata.
+    # Method: Resolve only selectable folder metadata, avoiding a full message count for each lookup.
     # ==========================================
     def special_folder(self, account, special):
         configured = self.preference('folder_mapping', {}).get(account, {}).get(special)
-        rows = self.list_folders(account)
-        if configured and any(r['folder']==configured and r['selectable'] for r in rows):
-            return configured
-        found=next((r['folder'] for r in rows if r['special']==special and r['selectable']), '')
-        return found
+        with self.db() as db:
+            row = db.execute('''SELECT folder FROM folders WHERE account=? AND present=1 AND selectable=1
+                AND (folder=? OR special=?) ORDER BY folder=? DESC,favorite DESC,lower(folder) LIMIT 1''',
+                (account, configured, special, configured)).fetchone()
+        return row['folder'] if row else ''
 
     # ==========================================
     # Function: Save personal folder favorites, colors and subscription metadata.
@@ -138,6 +147,7 @@ class OrganizationStore:
                     target=new+path[len(old):]
                     db.execute('UPDATE folders SET folder=? WHERE account=? AND folder=?',(target,account,path))
                     db.execute('UPDATE messages SET folder=? WHERE account=? AND folder=?',(target,account,path))
+                    db.execute('UPDATE oversized_messages SET folder=? WHERE account=? AND folder=?',(target,account,path))
                     for field in ('source_folder','destination','attempted_destination'):
                         db.execute('UPDATE pending_moves SET '+field+'=? WHERE account=? AND '+field+'=?',(target,account,path))
         mapping=self.preference('folder_mapping',{})
@@ -156,22 +166,26 @@ class OrganizationStore:
         with self.db() as db:
             db.execute('UPDATE folders SET present=0 WHERE account=? AND folder=?',(account,folder))
             db.execute('UPDATE messages SET remote_gone=1 WHERE account=? AND folder=?',(account,folder))
+            db.execute('DELETE FROM oversized_messages WHERE account=? AND folder=?',(account,folder))
 
     # ==========================================
     # Function: Apply a successful remote move or local demo/import copy.
-    # Method: Preserve local flags and labels; remote copies arrive through normal sync.
+    # Method: Read MIME only when a destination is known and copy all local flags in one update.
     # ==========================================
     def transfer_local(self, identity, destination, copy=False, local=True, mapping=None):
-        message=self.get(identity,raw=True)
         target=None
         if local or mapping:
+            with self.db() as db:
+                message=db.execute('SELECT account,raw,seen FROM messages WHERE id=?',(identity,)).fetchone()
+            if message is None:raise KeyError(_tr('邮件不存在'))
             target=self.ingest(message['account'],destination,mapping['validity'] if mapping else 'local',mapping['uid'] if mapping else uuid.uuid4().hex,message['raw'],bool(message['seen']))
-            with self.db() as db:
-                for field in ('pinned','priority','snoozed_until','reminder','aside','done'):
-                    db.execute(f'UPDATE messages SET {field}=? WHERE id=?',(message[field],target))
+        with self.db() as db:
+            if target:
+                db.execute('''UPDATE messages SET (pinned,priority,snoozed_until,reminder,aside,done)=
+                    (SELECT pinned,priority,snoozed_until,reminder,aside,done FROM messages WHERE id=?)
+                    WHERE id=? AND EXISTS(SELECT 1 FROM messages WHERE id=?)''',(identity,target,identity))
                 db.execute('INSERT OR IGNORE INTO message_labels SELECT ?,label FROM message_labels WHERE message=?',(target,identity))
-        if not copy:
-            with self.db() as db:
+            if not copy and target!=identity:
                 db.execute('UPDATE messages SET remote_gone=1 WHERE id=?',(identity,))
         return target
 

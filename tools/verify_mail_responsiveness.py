@@ -198,17 +198,30 @@ class Scenario:
 
     # ==========================================
     # Function: Save the GTK sidebar rendering even when Windows drawable capture returns black.
-    # Method: Draw native GTK controls to Cairo; this diagnostic intentionally excludes native browser HWNDs.
+    # Method: Complete pending allocations and check a Cairo scanline before saving the native controls.
     # ==========================================
     def snapshot(self,name):
         from maildesk.platform_native import load_library
         cairo=load_library('cairo');g=self.app.g;pointer=C.c_void_p;integer=C.c_int
         signatures={'cairo_image_surface_create':(pointer,integer,integer,integer),'cairo_create':(pointer,pointer),
+                    'cairo_surface_flush':(None,pointer),'cairo_image_surface_get_data':(pointer,pointer),
+                    'cairo_image_surface_get_stride':(integer,pointer),
                     'cairo_surface_write_to_png':(integer,pointer,C.c_char_p),'cairo_destroy':(None,pointer),'cairo_surface_destroy':(None,pointer)}
         for key,value in signatures.items():function=getattr(cairo,key);function.restype=value[0];function.argtypes=value[1:]
+        resize=g.libs['gtk'].gtk_container_check_resize;resize.restype=None;resize.argtypes=[pointer]
+        resize(self.app.window)
         draw=g.libs['gtk'].gtk_widget_draw;draw.restype=None;draw.argtypes=[pointer,pointer]
-        surface=cairo.cairo_image_surface_create(0,g.gtk_widget_get_allocated_width(self.app.window),g.gtk_widget_get_allocated_height(self.app.window));context=cairo.cairo_create(surface)
-        try:draw(self.app.window,context);assert cairo.cairo_surface_write_to_png(surface,str(self.output/name).encode())==0
+        height=g.gtk_widget_get_allocated_height(self.app.window)
+        surface=cairo.cairo_image_surface_create(0,g.gtk_widget_get_allocated_width(self.app.window),height);context=cairo.cairo_create(surface)
+        try:
+            draw(self.app.window,context)
+            cairo.cairo_surface_flush(surface)
+            data=cairo.cairo_image_surface_get_data(surface)
+            stride=cairo.cairo_image_surface_get_stride(surface)
+            if not data or not any(C.string_at(data+(height//2)*stride,stride)):
+                raise RuntimeError(f'Empty GTK drawing for {name}')
+            if cairo.cairo_surface_write_to_png(surface,str(self.output/name).encode())!=0:
+                raise OSError(f'Cannot save {name}')
         finally:cairo.cairo_destroy(context);cairo.cairo_surface_destroy(surface)
 
 

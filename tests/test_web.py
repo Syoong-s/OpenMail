@@ -1,12 +1,16 @@
 """HTTP integration tests for session boundaries and user mail operations."""
 import base64
+from http.client import HTTPConnection
 from http.cookiejar import CookieJar
 import json
+from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.request import build_opener, HTTPCookieProcessor, Request
+from urllib.parse import urlsplit
+from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
 
 from maildesk.demo import seed
 from maildesk.service import MailService
@@ -29,7 +33,7 @@ class WebTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f'http://127.0.0.1:{self.server.server_port}'
-        self.client = build_opener(HTTPCookieProcessor(CookieJar()))
+        self.client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
         self.client.open(self.base + '/').read()
         self.csrf = self.request('/api/session')['csrf']
 
@@ -60,13 +64,76 @@ class WebTests(unittest.TestCase):
     def test_session_and_csrf(self):
         for request in (Request(self.base + '/api/messages', headers={'Host': 'evil.example'}), Request(self.base + '/api/messages'), Request(self.base + '/api/sync', data=b'{}', headers={'Content-Type': 'application/json', 'Origin': 'http://evil.example'})):
             with self.subTest(url=request.full_url), self.assertRaises(HTTPError) as failure:
-                build_opener().open(request)
+                build_opener(ProxyHandler({})).open(request)
             self.assertIn(failure.exception.code, (401, 403))
             failure.exception.close()
         with self.assertRaises(HTTPError) as failure:
             self.request('/api/sync', {}, headers={'X-TeleMail-CSRF': 'wrong'})
         self.assertEqual(failure.exception.code, 403)
         failure.exception.close()
+        with self.assertRaises(HTTPError) as failure:
+            self.request('/api/sync', {}, headers={'Origin':self.base.replace('127.0.0.1','localhost')})
+        self.assertEqual(failure.exception.code,403)
+        failure.exception.close()
+
+    # ==========================================
+    # Function: Protect a non-demo profile even from unauthenticated loopback clients.
+    # Method: Exercise a second local listener without accounts, workers or provider requests.
+    # ==========================================
+    def test_private_launch_and_tab_session(self):
+        service = MailService(Path(self.temp.name) / 'private')
+        server = MailServer(0, service)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(service.close)
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(server.shutdown)
+        url = urlsplit(server.launch_url)
+        base = 'http://' + url.netloc
+        self.assertTrue(url.fragment.startswith('session='))
+        key = url.fragment.removeprefix('session=')
+        client = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+        with client.open(base + '/') as response:
+            self.assertIsNone(response.headers.get('Set-Cookie'))
+            self.assertNotIn(key.encode(), response.read())
+        for headers in ({}, {'Cookie': 'telemail_session=' + key}, {'X-TeleMail-Session': 'wrong'}):
+            with self.assertRaises(HTTPError) as failure:
+                client.open(Request(base + '/api/session', headers=headers))
+            self.assertEqual(failure.exception.code,401)
+            failure.exception.close()
+        auth = {'X-TeleMail-Session': key}
+        with client.open(Request(base + '/api/session', headers=auth)) as response:
+            public = json.loads(response.read())
+        self.assertFalse(public['demo'])
+        self.assertNotIn(key, json.dumps(public))
+        headers = {**auth, 'Content-Type':'application/json', 'Origin':base, 'X-TeleMail-CSRF':public['csrf']}
+        with client.open(Request(base + '/api/sync', data=b'{}', headers=headers)) as response:
+            self.assertEqual(json.loads(response.read()), {'ok':True})
+        self.assertTrue(service.sync_event.is_set())
+
+    # ==========================================
+    # Function: Reject invalid request framing before mutating the mailbox.
+    # Method: Supply malformed lengths on independent loopback connections and observe the service.
+    # ==========================================
+    def test_invalid_request_framing(self):
+        for extra in [('Content-Length','2'),('Transfer-Encoding','chunked')]:
+            connection=HTTPConnection('127.0.0.1',self.server.server_port,timeout=2)
+            try:
+                connection.putrequest('POST','/api/sync')
+                connection.putheader('Content-Type','application/json')
+                connection.putheader('Origin',self.base)
+                connection.putheader('Cookie','telemail_session='+self.server.session)
+                connection.putheader('X-TeleMail-CSRF',self.csrf)
+                connection.putheader('Content-Length','2')
+                connection.putheader(*extra)
+                connection.endheaders(b'{}')
+                with connection.getresponse() as response:
+                    self.assertEqual(response.status,400)
+                    response.read()
+            finally:
+                connection.close()
+        self.assertFalse(self.service.sync_event.is_set())
 
     # ==========================================
     # Function: Verify read/update/filter and sender learning end to end.
@@ -103,11 +170,20 @@ class WebTests(unittest.TestCase):
     def test_attachments_and_import(self):
         messages = self.request('/api/messages')['items']
         message = next(m for m in messages if '附件' in m['subject'])
-        detail = self.request('/api/message?id=' + message['id'])['message']
+        with patch.object(self.service.store, 'get', wraps=self.service.store.get) as get:
+            detail = self.request('/api/message?id=' + message['id'])['message']
+            get.assert_called_once_with(message['id'])
         index = detail['parsed']['attachments'][0]['index']
-        with self.client.open(self.base + f'/api/attachment?id={message["id"]}&index={index}') as response:
-            self.assertIn('attachment;', response.headers['Content-Disposition'])
-            self.assertIn('合成附件'.encode(), response.read())
+        url = self.base + f'/api/attachment?id={message["id"]}&index='
+        with patch.object(self.service.store, 'get', side_effect=AssertionError('decoded body loaded for download')):
+            with self.client.open(url + str(index)) as response:
+                self.assertIn('attachment;', response.headers['Content-Disposition'])
+                self.assertIn('合成附件'.encode(), response.read())
+            for invalid in (-1, 0):
+                with self.assertRaises(HTTPError) as failure:
+                    self.client.open(url + str(invalid))
+                self.assertEqual(failure.exception.code, 400)
+                failure.exception.close()
         raw = self.client.open(self.base + '/api/export?id=' + message['id']).read()
         imported = self.request('/api/import', {'base64': base64.b64encode(raw).decode()})
         self.assertEqual(self.client.open(self.base + '/api/export?id=' + imported['id']).read(), raw)

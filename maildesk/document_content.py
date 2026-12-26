@@ -5,6 +5,24 @@ import re
 from urllib.parse import urlsplit,unquote
 from .email_styles import adapt_css,mapped_color
 
+REPEATED_IMAGE_BYTES = 4 * 1024 * 1024
+
+# ==========================================
+# Function: Check external links and optional remote images without breaking a whole message on bad input.
+# Method: Validate scheme, authority and port independently and drop malformed or credential-bearing URLs.
+# ==========================================
+def external_url(value, *, image=False):
+    if not value or len(value) > 65536 or re.search(r'[\x00-\x1f\x7f\\]', value):
+        return False
+    try:
+        url = urlsplit(value.strip())
+        if not image and url.scheme == 'mailto':
+            return not url.netloc
+        return (url.scheme in ('http', 'https') and bool(url.hostname) and url.username is None
+                and not any(char.isspace() for char in url.netloc) and url.port != 0)
+    except ValueError:
+        return False
+
 # ==========================================
 # Function: Preserve document structure while dropping active and remote content.
 # Method: Parse HTML tokens, whitelist elements/attributes and constrain URL schemes.
@@ -23,6 +41,7 @@ class InertHTML(HTMLParser):
         self.readable_dark=readable_dark;self.remote_images=remote_images
         self.images={image['cid'].casefold():image for image in (images or []) if image.get('cid')}
         self.used_images=set()
+        self.repeat_budget = REPEATED_IMAGE_BYTES
         self.in_head=False;self.in_style=False;self.palette=palette or ('#252525','#f1f1f1','#59616c')
 
     # ==========================================
@@ -52,20 +71,26 @@ class InertHTML(HTMLParser):
                 value=mapped_color(value,'text' if name=='color' else 'background',*self.palette)
             if self.readable_dark and name=='style':
                 value=adapt_css(value,*self.palette)
-            if tag=='img' and name=='src' and value.strip().lower().startswith('cid:'):
+            if tag=='img' and name=='src' and value.strip()[:4].lower() == 'cid:':
                 image=self.images.get(unquote(value.strip()[4:]).strip('<>').casefold())
                 if image:
-                    safe.extend([('src',image['uri']),('id','mail-image-'+str(image['index']))]);self.used_images.add(image['index'])
-            elif tag=='img' and name=='src' and self.remote_images and urlsplit(value.strip()).scheme.lower() in ('https','http'):
-                url=urlsplit(value.strip())
-                if url.hostname and not url.username and not url.password and not any(c in value for c in '\r\n\x00'):safe.append((name,value.strip()))
+                    if image['index'] in self.used_images:
+                        if len(image['uri']) > self.repeat_budget:
+                            continue
+                        self.repeat_budget -= len(image['uri'])
+                    else:
+                        safe.append(('id','mail-image-'+str(image['index'])))
+                        self.used_images.add(image['index'])
+                    safe.append(('src',image['uri']))
+            elif tag=='img' and name=='src' and self.remote_images and external_url(value, image=True):
+                safe.append((name,value.strip()))
             elif name=='id' and len(value)<=512 and not any(c in value for c in '\x00\r\n'):safe.append((name,value))
             elif tag in ('audio','video') and name=='src' and re.fullmatch(r'data:(?:audio|video)/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+',value):safe.append((name,value))
             elif tag in ('audio','video') and name in ('controls','preload'):safe.append((name,'controls' if name=='controls' else 'metadata'))
             elif name in ('class','style','align','width','height','colspan','rowspan','color','face','size','title','alt','bgcolor','border','cellpadding','cellspacing','valign','role','dir','lang','nowrap'):
                 safe.append((name,value))
-            elif tag=='a' and name=='href' and urlsplit(value.strip()).scheme.lower() in ('https','http','mailto'):
-                safe.extend([('href',value),('rel','noreferrer noopener')])
+            elif tag=='a' and name=='href' and external_url(value):
+                safe.extend([('href',value.strip()),('rel','noreferrer noopener')])
             elif tag=='img' and name=='src' and re.match(r'^data:image/(png|jpeg|gif|webp|bmp|svg\+xml|avif);base64,[a-zA-Z0-9+/=\s]+$',value):safe.append((name,value))
         self.parts.append('<'+tag+''.join(' '+k+'="'+html.escape(v,quote=True)+'"' for k,v in safe)+'>')
 

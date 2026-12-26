@@ -303,6 +303,56 @@ def document_text(data):
     return data.decode('utf-8',errors='replace')
 
 # ==========================================
+# Function: Show plain text and source files without constructing an HTML document or browser.
+# Method: Keep one selectable read-only GTK buffer with word and character wrapping and local zoom.
+# ==========================================
+class TextReader:
+    # ==========================================
+    # Function: Display the bounded decoded source directly in a native text view.
+    # Method: Replace embedded NUL only in the display buffer and retain the original file for saving.
+    # ==========================================
+    def __init__(self, app, source):
+        from .desktop_general import bind
+        self.app = app
+        self.widget = bind(app, 'gtk', 'gtk_text_view_new', P)()
+        app.g.gtk_text_view_set_editable(self.widget, 0)
+        bind(app, 'gtk', 'gtk_text_view_set_wrap_mode', None, P, I)(self.widget, 3)
+        bind(app, 'gtk', 'gtk_text_view_set_monospace', None, P, I)(self.widget, 1)
+        app.g.text(self.widget, source.replace('\x00', '\ufffd'), view=True)
+        self.zoom = 1
+        self.provider = None
+        self.closed = False
+        self.reload()
+
+    # ==========================================
+    # Function: Follow font preferences without replacing the buffer, selection or scroll position.
+    # Method: Reuse a widget-local style provider and let native theme colors inherit normally.
+    # ==========================================
+    def reload(self):
+        if self.closed:
+            return
+        size = self.app.service.store.preference('reader_font_size', 14)
+        pixels = round((size if size in (14, 16, 18, 20) else 14) * self.zoom)
+        self.provider = self.app.g.style(self.widget, f'textview {{ font-size: {pixels}px; padding: 12px; }}',
+                                         self.provider)
+
+    # ==========================================
+    # Function: Scale text within the document toolbar's existing zoom bounds.
+    # Method: Reapply the font only, without decoding the original attachment again.
+    # ==========================================
+    def scale(self, factor):
+        self.zoom = min(3, max(.5, self.zoom * factor))
+        self.reload()
+
+    # ==========================================
+    # Function: Retire the view when the owning panel is destroyed.
+    # Method: Discard borrowed style references and leave native child ownership to GTK.
+    # ==========================================
+    def close(self):
+        self.closed = True
+        self.provider = None
+
+# ==========================================
 # Function: Render one active file beneath the shared workspace tab strip.
 # Method: Keep format-specific engines isolated; inactive tabs retain bytes rather than browser controllers.
 # ==========================================
@@ -314,7 +364,7 @@ class DocumentPanel:
     def __init__(self,app,name,data,on_save=None,media_type='',origin_id='',prepared=None):
         from .file_previews import preview
         self.app,self.g=app,app.g;self.group='document-'+str(id(self));self.engine=None;self.closed=False;self.name=name;self.origin_id=origin_id
-        self.model=prepared if prepared is not None else preview(name,data,media_type)
+        self.model=prepared if prepared is not None else preview(name,data,media_type,native_text=True)
         if Path(name).suffix.lower() in ('.tif','.tiff','.ico'):
             from .file_previews import native_raster,Preview
             self.model=Preview('image',[(_tr('图片'),'<figure><img src="'+native_raster(self.g,data)+_tr('" alt="本机图片"></figure>'))])
@@ -323,8 +373,14 @@ class DocumentPanel:
         self.scroll=self.g.gtk_scrolled_window_new(None,None);self.g.gtk_style_context_add_class(self.g.gtk_widget_get_style_context(self.scroll),b'document-canvas');self.g.gtk_widget_set_hexpand(self.scroll,1);self.g.gtk_widget_set_vexpand(self.scroll,1);self.g.gtk_box_pack_start(self.root,self.scroll,1,1,0)
         self.toolbar=self.g.gtk_box_new(0,4);self.g.gtk_widget_set_halign(self.toolbar,3);self.g.gtk_style_context_add_class(self.g.gtk_widget_get_style_context(self.toolbar),b'document-controls');self.g.gtk_box_pack_start(self.root,self.toolbar,0,1,0)
         try:
-            self.engine=PDFReader(app,data,self.group,self.update_page) if self.preview_kind=='pdf' else HTMLReader(app,self.group)
-            if self.preview_kind!='pdf':self.engine.preserve_document_style=self.model.preserve_style;self.load_page()
+            if self.preview_kind == 'text':
+                self.engine = TextReader(app, self.text_source)
+            elif self.preview_kind == 'pdf':
+                self.engine = PDFReader(app, data, self.group, self.update_page)
+            else:
+                self.engine = HTMLReader(app, self.group)
+                self.engine.preserve_document_style = self.model.preserve_style
+                self.load_page()
             self.g.gtk_container_add(self.scroll,self.engine.widget)
             if isinstance(self.engine,HTMLReader):self.engine.attached()
             if self.preview_kind=='pdf' or len(self.model.pages)>1:
@@ -355,7 +411,7 @@ class DocumentPanel:
     # Method: Preserve current document page/zoom and avoid exposing binary Office XML as editable code.
     # ==========================================
     def toggle_source(self):
-        if not self.text_source:return
+        if not self.text_source or self.preview_kind == 'text':return
         self.source_mode=not self.source_mode;self.load_page()
 
     # ==========================================

@@ -2,8 +2,34 @@
 from .i18n import text as _tr
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+import sys
 import time
 import threading
+
+BODY_CACHE_BYTES = 16 * 1024 * 1024
+
+# ==========================================
+# Function: Estimate the Python footprint of one immutable cached body without copying its contents.
+# Method: Count shared image and history nodes once and stop as soon as the entry cannot fit.
+# ==========================================
+def body_size(value):
+    seen = set()
+    pending = [value]
+    total = 0
+    while pending and total <= BODY_CACHE_BYTES:
+        item = pending.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        total += sys.getsizeof(item)
+        if total > BODY_CACHE_BYTES:
+            break
+        if isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            pending.extend(item)
+    return total
 
 # ==========================================
 # Function: Keep rapid navigation from accumulating obsolete SQLite/MIME work.
@@ -74,6 +100,11 @@ class LocalLoader:
                 state['wanted']=None
                 if pair[0]:success(pair[1])
                 else:
+                    if state['channel']=='address-index':
+                        self.address_running=False
+                        self.address_due=time.monotonic()+30
+                    if state['channel']=='classification' and self.classification_policy:
+                        self.classification_due=time.monotonic()+30
                     if state['channel']=='activity':self.app.activity.pending=None
                     if state['channel']=='read':self.app.pending_read_identity=''
                     if state['channel']=='chat':
@@ -135,25 +166,26 @@ class LocalLoader:
 
     # ==========================================
     # Function: Serialize source LRU mutations across independent latest-only channels.
-    # Method: Hold the worker-only cache lock through preparation and accounting.
+    # Method: Key immutable strings by reference and measure retained objects without rendering large debug strings.
     # ==========================================
     def _prepare_body(self,identity,parsed):
         from .quoted_history import split_history,history_sources,source_cids
         from .history_timeline import history_timeline
         from .mail_images import message_images
-        import hashlib
-        key=(identity,hashlib.sha256((parsed.get('html','')+'\0'+parsed.get('body','')+repr(parsed.get('attachments',[]))).encode()).digest())
+        attachments = parsed.get('attachments', [])
+        key = (identity, parsed.get('html', ''), parsed.get('body', ''),
+               tuple((item['index'], item.get('type'), item.get('name'), item.get('size')) for item in attachments))
         body=self.bodies.pop(key,None)
         if body:self.bodies[key]=body;return body
         model=split_history(parsed.get('html',''),parsed.get('body','') or _tr('(无文字正文)'))
         cids=set().union(*(source_cids(value) for value in history_sources(model)))
-        attachments=parsed.get('attachments',[]);has_images=bool(cids) or 'multipart/related' in parsed.get('headers',{}).get('content-type','').lower() or any(item.get('type','').startswith('image/') or str(item.get('name','')).lower().endswith(('.png','.jpg','.jpeg','.gif','.webp','.bmp')) for item in attachments)
-        images=message_images(self.app.service.store.get(identity,raw=True)['raw']) if has_images else []
+        has_images=bool(cids) or 'multipart/related' in parsed.get('headers',{}).get('content-type','').lower() or any(item.get('type','').startswith('image/') or str(item.get('name','')).lower().endswith(('.png','.jpg','.jpeg','.gif','.webp','.bmp')) for item in attachments)
+        images=message_images(self.app.service.store.raw_message(identity)) if has_images else []
         body={'history_model':model,'timeline_model':history_timeline(model),'images':images,'orphan_images':[image for image in images if not image.get('cid') or image['cid'].casefold() not in cids],'image_count':len(images),'attachments_info':attachments,'details_parsed':parsed}
-        size=len(repr(body).encode('utf-8'))
+        size=body_size((key,body))
         body['_bytes']=size
-        if size<=16*1024*1024:
-            while self.bodies and (len(self.bodies)>=32 or self.body_bytes+size>16*1024*1024):self.body_bytes-=self.bodies.popitem(last=False)[1]['_bytes']
+        if size<=BODY_CACHE_BYTES:
+            while self.bodies and (len(self.bodies)>=32 or self.body_bytes+size>BODY_CACHE_BYTES):self.body_bytes-=self.bodies.popitem(last=False)[1]['_bytes']
             self.bodies[key]=body;self.body_bytes+=size
         return body
 

@@ -1,8 +1,7 @@
 """Local general/appearance policy shared by native views and settings."""
 from .i18n import text as _tr, join_text as _join_ui
-from email import policy
-from email.parser import BytesParser
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -55,43 +54,103 @@ def resolved_theme(app):
     return getattr(app,'system_theme','dark') if chosen=='system' else chosen
 
 # ==========================================
+# Function: Enumerate attachment metadata without retaining a mailbox-sized list or long-lived read lock.
+# Method: Use the partial attachment index after backfill and support older rows during migration.
+# ==========================================
+def attachment_sources(store):
+    last = ''
+    with store.db() as db:
+        complete = db.execute("SELECT 1 FROM address_migrations WHERE key='navigation-complete' AND value='2'").fetchone()
+    while True:
+        with store.db() as db:
+            if complete:
+                rows = db.execute('''SELECT d.message,d.attachment_digest FROM message_display d
+                    JOIN messages m ON m.id=d.message WHERE d.attachment_count>0 AND m.remote_gone=0
+                    AND d.message>? ORDER BY d.message LIMIT 128''', (last,)).fetchall()
+            else:
+                rows = db.execute("""SELECT m.id,d.attachment_digest FROM messages m
+                    LEFT JOIN message_display d ON d.message=m.id WHERE m.remote_gone=0
+                    AND coalesce(d.attachment_count,json_array_length(m.parsed,'$.attachments'))>0
+                    AND m.id>? ORDER BY m.id LIMIT 128""", (last,)).fetchall()
+        yield from rows
+        if len(rows) < 128:
+            break
+        last = rows[-1][0]
+
+# ==========================================
+# Function: Determine whether the private attachment cache already contains one complete source.
+# Method: Validate digest syntax before using any persisted value as a directory component.
+# ==========================================
+def attachment_target(root, digest):
+    if not re.fullmatch('[a-f0-9]{64}', digest):
+        raise ValueError(_tr('附件缓存目录无效'))
+    target = root / digest
+    if target.is_symlink():
+        raise ValueError(_tr('附件缓存目录无效'))
+    marker = target / '.complete-v2'
+    if marker.is_symlink():
+        raise ValueError(_tr('附件缓存标记无效'))
+    return target, marker.is_file()
+
+# ==========================================
+# Function: Extract one incomplete source without retaining its buffers during the next parse.
+# Method: Read descriptors alongside raw MIME, then release the raw bytes before decoding individual parts.
+# ==========================================
+def cache_source(store, root, identity, digest):
+    from .mime import MAX_MESSAGE_BYTES, attachment_content, parse_mime
+    with store.db() as db:
+        row = db.execute("""SELECT raw,json_extract(parsed,'$.attachments') FROM messages
+            WHERE id=? AND remote_gone=0 AND length(raw)<=?""", (identity, MAX_MESSAGE_BYTES)).fetchone()
+        if row is None:
+            return 0
+        raw, descriptors = row
+        actual = hashlib.sha256(raw).hexdigest()
+        if actual != digest:
+            db.execute('UPDATE message_display SET attachment_digest=? WHERE message=?', (actual, identity))
+    target, complete = attachment_target(root, actual)
+    if complete:
+        return 0
+    target.mkdir(mode=0o700,exist_ok=True)
+    mail=parse_mime(raw)
+    del raw, row
+    parts=list(mail.walk())
+    count=0
+    for attachment in json.loads(descriptors):
+        index=attachment['index']
+        if not isinstance(index,int) or not 0<=index<len(parts):
+            raise ValueError(_tr('附件格式无效'))
+        part=parts[index]
+        name=re.sub(r'[\x00-\x1f/\\:*?"<>|]','_',Path(part.get_filename() or 'attachment').name).rstrip(' .')
+        name=name.encode('utf-8')[:180].decode('utf-8',errors='ignore')
+        file=target/(str(index)+'-'+(name or 'attachment'))
+        if file.is_symlink():raise ValueError(_tr('附件缓存文件无效'))
+        if file.exists():continue
+        data=attachment_content(part)
+        if len(data)>MAX_MESSAGE_BYTES:continue
+        descriptor,temporary=tempfile.mkstemp(prefix='.attachment-',dir=target)
+        try:
+            with os.fdopen(descriptor,'wb') as output:output.write(data)
+            os.chmod(temporary,0o600);os.replace(temporary,file);count+=1
+        finally:
+            if os.path.exists(temporary):os.unlink(temporary)
+        del data
+    (target/'.complete-v2').touch(mode=0o600,exist_ok=True)
+    return count
+
+# ==========================================
 # Function: Expand locally cached MIME attachments into private reusable files.
-# Method: Read bounded existing messages, keep safe basenames and atomically save 0600 files without networking.
+# Method: Check completion before loading raw bytes and persist a reusable digest for future polls.
 # ==========================================
 def cached_attachments(store,should_yield=None):
     if not store.preference('autodownload_attachments',False):return 0
-    from .mime import attachment_content,MAX_MESSAGE_BYTES
     from .storage_paths import active_cache
-    root=Path(getattr(store,'cache_dir',active_cache()))/'attachments'
+    root=Path(getattr(store,'cache_dir',None) or active_cache())/'attachments'
     if root.is_symlink():raise ValueError(_tr('附件缓存目录不能是符号链接'))
     root.mkdir(mode=0o700,parents=True,exist_ok=True)
-    with store.db() as db:rows=db.execute("SELECT id FROM messages WHERE remote_gone=0 AND json_array_length(parsed,'$.attachments')>0 ORDER BY timestamp DESC").fetchall()
     count=0
-    for row in rows:
+    for identity, digest in attachment_sources(store):
         if should_yield and should_yield():break
-        raw=store.get(row['id'],raw=True)['raw']
-        if len(raw)>MAX_MESSAGE_BYTES:continue
-        target=root/hashlib.sha256(raw).hexdigest()
-        if target.is_symlink():raise ValueError(_tr('附件缓存目录无效'))
-        target.mkdir(mode=0o700,exist_ok=True)
-        if (target/'.complete-v2').is_symlink():raise ValueError(_tr('附件缓存标记无效'))
-        if (target/'.complete-v2').is_file():continue
-        mail=BytesParser(policy=policy.default).parsebytes(raw)
-        parts=list(mail.walk())
-        for attachment in store.get(row['id'])['parsed']['attachments']:
-            index=attachment['index'];part=parts[index]
-            name=re.sub(r'[\x00-\x1f/\\]','_',Path(part.get_filename() or 'attachment').name)
-            name=name.encode('utf-8')[:180].decode('utf-8',errors='ignore')
-            file=target/(str(index)+'-'+(name or 'attachment'))
-            if file.is_symlink():raise ValueError(_tr('附件缓存文件无效'))
-            if file.exists():continue
-            data=attachment_content(part)
-            if len(data)>MAX_MESSAGE_BYTES:continue
-            descriptor,temporary=tempfile.mkstemp(prefix='.attachment-',dir=target)
-            try:
-                with os.fdopen(descriptor,'wb') as output:output.write(data)
-                os.chmod(temporary,0o600);os.replace(temporary,file);count+=1
-            finally:
-                if os.path.exists(temporary):os.unlink(temporary)
-        (target/'.complete-v2').touch(mode=0o600,exist_ok=True)
+        if digest and attachment_target(root, digest)[1]:
+            continue
+        count += cache_source(store, root, identity, digest)
     return count

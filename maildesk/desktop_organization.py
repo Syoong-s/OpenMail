@@ -241,7 +241,7 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         from .desktop_forms import Form
         ids=self.selected_ids()
         if not ids:return
-        accounts={self.service.store.get(v)['account'] for v in ids}
+        accounts={self.service.store.state(v)['account'] for v in ids}
         if len(accounts)!=1:raise ValueError(_tr('请按账户分别移动或复制邮件'))
         rows=[r for r in self.service.store.list_folders(accounts.pop()) if r['selectable']]
         form=Form(self,_tr('复制到') if copy else _tr('移动到'),[('folder',_tr('目标文件夹'),'combo',[(r['folder'],r['folder']) for r in rows])],560)
@@ -321,10 +321,8 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         if mode=='forward':
             body=_tr('\n\n---------- 转发邮件 ----------\n发件人: ')+parsed['sender']+_tr('\n主题: ')+subject+'\n\n'+parsed['body']
             import base64
-            from .mime import attachment_content
-            from email import policy
-            from email.parser import BytesParser
-            raw=self.service.store.get(message['id'],raw=True)['raw'];parts=list(BytesParser(policy=policy.default).parsebytes(raw).walk())
+            from .mime import attachment_content, parse_mime
+            raw=self.service.store.raw_message(message['id']);parts=list(parse_mime(raw).walk())
             attachments=[{'name':a['name'],'base64':base64.b64encode(attachment_content(parts[a['index']])).decode()} for a in parsed['attachments']]
             self.open_composer({'reply_source':message['id'],'account':message['account'],'subject':'Fwd: '+subject,'body':body,'attachments':attachments});return
         own={a.email.casefold() for a in self.service.accounts.values()}|{'demo@example.com'}
@@ -452,44 +450,11 @@ class OrganizationUI(NavigationUI,MailMenuUI):
 
     # ==========================================
     # Function: Notify about newly synchronized mail and due personal reminders.
-    # Method: Filter muted/blocked aliases before all notification styles and acknowledge silent deadlines durably.
+    # Method: Delegate to the indexed arrival and deadline reader on the desktop polling interval.
     # ==========================================
     def check_notifications(self):
-        store=self.service.store
-        from .contact_policies import quiet_addresses,allows_notice,allows_message_notice
-        from .address_book import own_addresses
-        own=own_addresses(store)
-        with store.db() as db:quiet=quiet_addresses(db)
-        if store.preference('receipt_notifications','on')=='on':
-            with store.db() as db:count=db.execute('SELECT count(*) FROM read_receipts').fetchone()[0]
-            known_receipts=store.preference('notified_receipt_count',0)
-            if count>known_receipts:
-                with store.db() as db:recent=db.execute('SELECT recipient FROM read_receipts ORDER BY received DESC LIMIT ?',(count-known_receipts,)).fetchall()
-                visible=sum(1 for row in recent if allows_notice(row['recipient'],quiet))
-                if visible:self.notify(_tr('收到阅读回执'),_tr('{0} 位收件人返回了显示回执').format(visible))
-            if count!=known_receipts:store.set_preference('notified_receipt_count',count)
-        with store.db() as db:
-            rows=db.execute('SELECT m.id,m.account,m.message_id,m.folder,m.seen,m.remote_gone,m.subject,m.snoozed_until,m.reminder,coalesce(d.raw_from,m.sender) AS raw_from FROM messages m LEFT JOIN message_display d ON d.message=m.id').fetchall()
-        known={(r['account'],r['message_id'] or r['id']) for r in rows}
-        if self.known_messages is not None:
-            new={row['id'] for row in rows if (row['account'],row['message_id'] or row['id']) not in self.known_messages and not row['remote_gone'] and not row['seen'] and row['folder'].upper()=='INBOX' and row['account']!='@local' and allows_message_notice(store,row,quiet,own)}
-            if store.preference('notify_priority_only',False):
-                new={identity for identity in new if store.get(identity)['effective_priority']}
-            if new:self.notify(_tr('收到新邮件'),_tr('{0} 封新邮件已同步').format(len(new)))
-        self.known_messages=known
-        acknowledged=store.preference('notified_deadlines',{})
-        changed=False
-        now=time.time()
-        for row in rows:
-            if row['remote_gone']:continue
-            for key in ('snoozed_until','reminder'):
-                deadline=row[key];identity=row['id']+':'+key
-                if deadline and deadline<=now and acknowledged.get(identity)!=deadline:
-                    if allows_message_notice(store,row,quiet,own):self.notify(_tr('稍后邮件已回到收件箱') if key=='snoozed_until' else _tr('邮件跟进提醒'),row['subject'])
-                    acknowledged[identity]=deadline;changed=True
-        if changed:
-            store.set_preference('notified_deadlines',dict(list(acknowledged.items())[-500:]))
-            self.refresh()
+        from .mail_notices import check
+        check(self)
 
     # ==========================================
     # Function: Deliver a native desktop notice when enabled.
@@ -530,10 +495,8 @@ class OrganizationUI(NavigationUI,MailMenuUI):
     # Method: Decode only cached MIME bytes; other formats keep an explicit save action.
     # ==========================================
     def preview_attachment(self, identity, attachment):
-        from .mime import attachment_content
-        from email import policy
-        from email.parser import BytesParser
-        raw=self.service.store.get(identity,raw=True)['raw'];part=list(BytesParser(policy=policy.default).parsebytes(raw).walk())[attachment['index']]
+        from .mime import attachment_content, parse_mime
+        raw=self.service.store.raw_message(identity);part=list(parse_mime(raw).walk())[attachment['index']]
         data=attachment_content(part)
         return self.show_document(attachment['name'],data,lambda:self.save_attachment(identity,attachment),attachment['type'],identity)
 

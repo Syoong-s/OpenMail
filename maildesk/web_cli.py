@@ -42,8 +42,8 @@ def main():
     except (ValueError, OSError, KeyError, TypeError) as error:
         parser.error(str(error))
     service.start()
-    print(f'TeleMail 已启动：http://127.0.0.1:{server.server_port}', flush=True)
-    print('演示模式 · 使用合成邮件，禁用外发' if args.demo else '真实邮箱模式 · 授权信息来自环境变量', flush=True)
+    print(f'TeleMail 已启动，打开 {server.launch_url}', flush=True)
+    print('演示模式 · 使用合成邮件，禁用外发' if args.demo else '真实邮箱模式 · 请勿分享本次启动链接或将它写入日志', flush=True)
     try:
         server.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:

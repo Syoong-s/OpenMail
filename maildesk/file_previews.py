@@ -14,6 +14,11 @@ import zipfile
 import xml.etree.ElementTree as ET
 from .mail_images import image_type
 
+MAX_GRID_BYTES = 12_000_000
+MAX_PACKAGE_BYTES = 64_000_000
+MAX_XML_NODES = 250_000
+MAX_XML_DEPTH = 128
+
 TEXT_EXT=set('txt text log json jsonl ndjson json5 xml yaml yml toml ini conf cfg properties env c cc cpp cxx h hh hpp cs java js jsx mjs cjs ts tsx py pyw rb rs go sh bash zsh fish ps1 bat cmd sql css scss sass less vue svelte astro php pl pm r rmd swift kt kts scala lua dart ex exs erl hrl hs clj cljs elm jl m mm f f90 f95 for asm s cmake make mk gradle dockerfile gitignore diff patch rst adoc asc bib tex sty cls eml ics vcf srt vtt'.split())
 AUDIO={'.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.oga':'audio/ogg','.m4a':'audio/mp4','.flac':'audio/flac','.opus':'audio/ogg'}
 VIDEO={'.mp4':'video/mp4','.webm':'video/webm','.ogv':'video/ogg','.mov':'video/mp4','.m4v':'video/mp4'}
@@ -67,12 +72,53 @@ def image_data(name,data):
     return ''
 
 # ==========================================
+# Function: Parse only bounded static document trees.
+# Method: Intercept DTDs after XML encoding detection and limit both element count and nesting.
+# ==========================================
+class PreviewTree(ET.TreeBuilder):
+    # ==========================================
+    # Function: Keep an independent parse budget per XML member.
+    # Method: Count the open elements and total allocated nodes.
+    # ==========================================
+    def __init__(self):
+        super().__init__()
+        self.depth = self.nodes = 0
+
+    # ==========================================
+    # Function: Prohibit document type declarations in every supported XML encoding.
+    # Method: Stop at the parser callback before processing the document's declarations.
+    # ==========================================
+    def doctype(self, name, pubid, system):
+        raise ValueError(_tr('文档 XML 过大或包含不支持的实体声明'))
+
+    # ==========================================
+    # Function: Reject excessive trees before constructing the next element.
+    # Method: Charge each start tag against depth and node budgets.
+    # ==========================================
+    def start(self, tag, attrs):
+        self.depth += 1
+        self.nodes += 1
+        if self.depth > MAX_XML_DEPTH or self.nodes > MAX_XML_NODES:
+            raise ValueError(_tr('文档 XML 过大或包含不支持的实体声明'))
+        return super().start(tag, attrs)
+
+    # ==========================================
+    # Function: Restore nesting capacity after completing each element.
+    # Method: Delegate node finalization to the standard tree builder.
+    # ==========================================
+    def end(self, tag):
+        self.depth -= 1
+        return super().end(tag)
+
+
+# ==========================================
 # Function: Parse XML with a finite byte limit and no DTD/entity expansion.
-# Method: Reject declarations before ElementTree and never extract document-controlled paths.
+# Method: Reject oversized members before handing bytes to the bounded XML parser.
 # ==========================================
 def xml_root(data):
-    if len(data)>8_000_000 or re.search(br'<!\s*(?:DOCTYPE|ENTITY)',data,re.I):raise ValueError(_tr('文档 XML 过大或包含不支持的实体声明'))
-    return ET.fromstring(data)
+    if len(data) > 8_000_000:
+        raise ValueError(_tr('文档 XML 过大或包含不支持的实体声明'))
+    return ET.fromstring(data, parser=ET.XMLParser(target=PreviewTree()))
 
 # ==========================================
 # Function: Read an Office ZIP as a bounded in-memory package.
@@ -85,19 +131,23 @@ class Package:
     # ==========================================
     def __init__(self,data):
         self.zip=zipfile.ZipFile(io.BytesIO(data));entries=self.zip.infolist()
-        if len(entries)>4000 or sum(e.file_size for e in entries)>64_000_000 or len({e.filename for e in entries})!=len(entries):self.zip.close();raise ValueError(_tr('文档解压内容过大或包含重复部件，不能在应用内预览'))
+        if len(entries)>4000 or sum(e.file_size for e in entries)>MAX_PACKAGE_BYTES or len({e.filename for e in entries})!=len(entries):self.zip.close();raise ValueError(_tr('文档解压内容过大或包含重复部件，不能在应用内预览'))
         self.names={e.filename for e in entries};self.image_budget=16_000_000
+        self.read_budget = MAX_PACKAGE_BYTES
 
     # ==========================================
     # Function: Read one bounded member without extracting to disk.
-    # Method: Enforce declared and actual size limits before returning bytes.
+    # Method: Count repeated references against the aggregate decompression budget too.
     # ==========================================
     def read(self,name):
         if name not in self.names:return b''
         info=self.zip.getinfo(name)
         if info.file_size>8_000_000:raise ValueError(_tr('文档部件超过 8 MB 预览限制'))
-        with self.zip.open(info) as member:data=member.read(8_000_001)
-        if len(data)>8_000_000:raise ValueError(_tr('文档部件过大'))
+        if info.file_size > self.read_budget:
+            raise ValueError(_tr('文档部件过大'))
+        with self.zip.open(info) as member:data=member.read(min(8_000_000,self.read_budget)+1)
+        if len(data)>min(8_000_000,self.read_budget):raise ValueError(_tr('文档部件过大'))
+        self.read_budget -= len(data)
         return data
 
     # ==========================================
@@ -120,6 +170,8 @@ class Package:
     # Method: Share an aggregate image budget and drop unsupported payloads safely.
     # ==========================================
     def image(self,name):
+        if name not in self.names or self.zip.getinfo(name).file_size > self.image_budget:
+            return ''
         data=self.read(name)
         if len(data)>self.image_budget:return ''
         self.image_budget-=len(data);uri=image_data(name,data)
@@ -191,23 +243,50 @@ def word_preview(package):
 # Method: Reject over-wide addresses before allocating row cells.
 # ==========================================
 def column_index(address):
-    match=re.match('[A-Z]+',address.upper());value=0
+    match=re.match('[A-Z]+',address[:4].upper());value=0
     for c in match.group(0) if match else 'A':value=value*26+ord(c)-64
     return min(16384,max(0,value-1))
 
 # ==========================================
 # Function: Render a row grid with visible coordinate headings.
-# Method: Bound every table and escape values instead of treating cell content as markup.
+# Method: Account for escaped UTF-8 while emitting cells, before shared strings can multiply into large rows.
 # ==========================================
-def grid(rows):
+def grid(rows, byte_limit=None):
     rows=rows[:1000];columns=min(80,max((len(r) for r in rows),default=0));letters=[]
     for i in range(columns):
         text='';n=i+1
         while n:n,rem=divmod(n-1,26);text=chr(65+rem)+text
         letters.append(text)
     head='<tr><th></th>'+''.join('<th>'+v+'</th>' for v in letters)+'</tr>'
-    body=''.join('<tr><th>'+str(index+1)+'</th>'+''.join('<td>'+html.escape(str(value))+'</td>' for value in (list(row)+['']*columns)[:columns])+'</tr>' for index,row in enumerate(rows))
-    return PAGE_STYLE+'<div class="office-page"><table class="sheet">'+head+body+_tr('</table><p class="preview-note">显示最多1000行、80列；公式显示文件中保存的结果，不执行宏或重新计算。</p></div>')
+    prefix = PAGE_STYLE+'<div class="office-page"><table class="sheet">'+head
+    suffix = str(_tr('</table><p class="preview-note">显示最多1000行、80列；公式显示文件中保存的结果，不执行宏或重新计算。</p></div>'))
+    remaining = byte_limit - len(prefix.encode()) - len(suffix.encode()) if byte_limit is not None else None
+    if remaining is not None and remaining < 0:
+        return None
+    parts = [prefix]
+    for index, row in enumerate(rows):
+        heading = '<tr><th>' + str(index+1) + '</th>'
+        if remaining is not None:
+            remaining -= len(heading) + len('</tr>') + columns * len('<td></td>')
+            if remaining < 0:
+                return None
+        parts.append(heading)
+        for col in range(columns):
+            value = str(row[col]) if col < len(row) else ''
+            if remaining is not None and len(value) > remaining:
+                return None
+            parts.append('<td>')
+            for offset in range(0, len(value), 16384):
+                escaped = html.escape(value[offset:offset+16384])
+                if remaining is not None:
+                    remaining -= len(escaped.encode())
+                    if remaining < 0:
+                        return None
+                parts.append(escaped)
+            parts.append('</td>')
+        parts.append('</tr>')
+    parts.append(suffix)
+    return ''.join(parts)
 
 # ==========================================
 # Function: Render XLSX worksheets including shared strings and saved formula results.
@@ -222,11 +301,13 @@ def workbook_preview(package):
         for index,style in enumerate(style_root.findall('s:cellXfs/s:xf',NS)):
             code=number(style.get('numFmtId'));pattern=re.sub(r'"[^"]*"|\\.', '', formats.get(code,''))
             if 14<=code<=22 or (code>=164 and re.search('[yd]',pattern,re.I)):date_styles.add(index)
+    remaining = MAX_GRID_BYTES
     for sheet in root.findall('s:sheets/s:sheet',NS)[:40]:
         path=rels.get(sheet.get('{'+NS['r']+'}id'));rows=[]
         if not path:continue
         for row in xml_root(package.read(path)).findall('s:sheetData/s:row',NS)[:1000]:
             index=number(row.get('r'),len(rows)+1)-1
+            if index<0:continue
             if index>=1000:break
             while len(rows)<=index:rows.append([])
             values=rows[index]
@@ -235,7 +316,9 @@ def workbook_preview(package):
                 if col>=80:continue
                 while len(values)<=col:values.append('')
                 value=cell.findtext('s:v','',NS);kind=cell.get('t')
-                if kind=='s':value=shared[number(value)] if 0<=number(value)<len(shared) else ''
+                if kind=='s':
+                    position=number(value,-1)
+                    value=shared[position] if 0<=position<len(shared) else ''
                 elif kind=='inlineStr':value=''.join(cell.find('s:is',NS).itertext()) if cell.find('s:is',NS) is not None else ''
                 elif kind=='b':value='TRUE' if value=='1' else 'FALSE'
                 elif not value and cell.find('s:f',NS) is not None:value='='+cell.findtext('s:f','',NS)
@@ -244,9 +327,10 @@ def workbook_preview(package):
                         days=float(value);origin=datetime(1904,1,1) if root.find('s:workbookPr',NS) is not None and root.find('s:workbookPr',NS).get('date1904')=='1' else datetime(1899,12,30);date=origin+timedelta(days=days);value=date.strftime('%Y-%m-%d %H:%M' if days%1 else '%Y-%m-%d')
                     except (ValueError,OverflowError):pass
                 values[col]=value
-        rendered=grid(rows)
-        if sum(len(page.encode('utf-8')) for title,page in pages)+len(rendered.encode('utf-8'))>12_000_000:
+        rendered=grid(rows,remaining)
+        if rendered is None:
             pages.append((_tr('预览限制'),_tr('<p>已达到12 MB表格预览上限。保存原始文件可查看完整工作簿。</p>')));break
+        remaining -= len(rendered.encode())
         pages.append((sheet.get('name',_tr('工作表')),rendered))
     return Preview('sheet',pages or [(_tr('工作簿'),grid([]))],preserve_style=True)
 
@@ -307,7 +391,7 @@ def notebook_preview(data):
 # Function: Dispatch bounded local file bytes into the shared offline reader.
 # Method: Cover installed-app preview families without installing Office, cloud conversion or executing attachments.
 # ==========================================
-def preview(name,data,media_type=''):
+def preview(name,data,media_type='',*,native_text=False):
     if len(data)>30*1024*1024:raise ValueError(_tr('文件超过30 MiB预览限制'))
     suffix=Path(name).suffix.lower();mime=media_type.split(';')[0].lower()
     if suffix=='.pdf' or mime=='application/pdf' or data.lstrip().startswith(b'%PDF-'):return Preview('pdf',[])
@@ -339,7 +423,9 @@ def preview(name,data,media_type=''):
     source=text_bytes(data)
     if suffix in ('.md','.markdown') or mime=='text/markdown':return Preview('markdown',[(_tr('预览'),source)],source)
     if suffix in ('.html','.htm') or mime=='text/html':return Preview('html',[(_tr('预览'),source)],source)
-    if mime.startswith('text/') or suffix.lstrip('.') in TEXT_EXT or name.lower() in ('makefile','dockerfile','license','readme') or (not suffix and b'\0' not in data[:8192]):return Preview('text',[(_tr('源码'),'<pre><code>'+html.escape(source)+'</code></pre>')],source)
+    if mime.startswith('text/') or suffix.lstrip('.') in TEXT_EXT or name.lower() in ('makefile','dockerfile','license','readme') or (not suffix and b'\0' not in data[:8192]):
+        markup = '' if native_text else '<pre><code>' + html.escape(source) + '</code></pre>'
+        return Preview('text', [(_tr('源码'), markup)], source)
     return Preview('metadata',[(_tr('文件'),'<h3>'+html.escape(name)+_tr('</h3><p>当前格式暂不支持内容预览，可保存原始文件。</p><p>')+html.escape(mime or _tr('未知文件类型'))+'</p>')])
 
 # ==========================================

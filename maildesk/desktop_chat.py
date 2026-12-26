@@ -13,7 +13,7 @@ from .message_style import message_text
 # Method: Scan old JSON only on a worker while migration is incomplete; hydrate one draft.
 # ==========================================
 def contact_jobs(db,key,include_draft=False):
-    complete=bool(db.execute("SELECT 1 FROM address_migrations WHERE key='navigation-complete'").fetchone())
+    complete=bool(db.execute("SELECT 1 FROM address_migrations WHERE key='navigation-complete' AND value='2'").fetchone())
     indexed=db.execute("SELECT j.id,j.state,j.created,x.preview FROM chat_job_index x JOIN jobs j ON j.id=x.job WHERE x.chat_key=? AND j.state NOT IN ('draft','sent') ORDER BY j.created DESC LIMIT 30",(key,)).fetchall()
     pending=[dict(row) for row in indexed]
     if not complete:

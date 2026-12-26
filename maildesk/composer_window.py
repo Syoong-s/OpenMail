@@ -1,15 +1,12 @@
 """Native standalone/embedded composer, local scheduling and personal editing policies."""
 from .i18n import text as _tr, join_text as _join_ui
-import base64
 import ctypes as C
 from datetime import datetime
-from pathlib import Path
 import time
 import uuid
-import json
 import sqlite3
-from .desktop_forms import Form,form_xml
-from .mime import MAX_MESSAGE_BYTES
+from .desktop_forms import Form
+from .mime import file_attachment
 from .local_mail import LOCAL_ACCOUNT
 from .composer_layout import ComposerLayout
 
@@ -39,7 +36,9 @@ class Composer(ComposerLayout,Form):
         self.reply.update({key:draft[key] for key in ('done_after_send','request_receipt') if key in draft})
         self.busy = False
         self.last_autosave=time.monotonic()
-        self.last_snapshot=''
+        self.last_snapshot=None
+        self.pending_autosave=None
+        self.edit_revision=0
         for key in ('to','cc','bcc','subject','body'):
             self.value(key, draft.get(key,''))
         preferred=app.service.store.preference('default_account','') or app.service.store.preference('last_from_account','')
@@ -193,6 +192,8 @@ class Composer(ComposerLayout,Form):
         response = int(response or 0)
         if self.busy:
             return
+        if response in (1,2,10) and getattr(self,'pending_autosave',None):
+            self.finish_autosave()
         if response not in (1,2,3,4,5,6,7,8,9,10,11,12,13,14,15):
             self.on_delete()
             return
@@ -229,16 +230,17 @@ class Composer(ComposerLayout,Form):
         if response == 3:
             filename = self.g.choose(self.app.window if self.embedded else self.window, _tr('添加附件'))
             if filename:
-                if filename.stat().st_size > MAX_MESSAGE_BYTES or len(self.attachments) >= 20:
-                    self.g.label(self.note, _tr('附件最多 20 个，单封邮件总大小上限 30 MiB'))
+                try:
+                    self.attachments.append(file_attachment(filename, self.attachments))
+                except (OSError, ValueError) as error:
+                    self.g.label(self.note, str(error))
                     return
-                self.attachments.append({'name': filename.name, 'base64': base64.b64encode(filename.read_bytes()).decode()})
                 self.refresh_chips();self.size_surface();self.draft_changed()
             return
         try:
             payload = {key:self.value(key) for key in ('account','to','cc','bcc','subject','body')}
             payload['html']=self.rich.html()
-            payload.update({'id':self.identity, 'attachments':self.attachments,'editor_baseline':self.editor_baseline, **self.reply})
+            payload.update({'id':self.identity, 'attachments':list(self.attachments),'editor_baseline':dict(self.editor_baseline), **self.reply})
             if response==1:
                 from .draft_content import has_draft_content
                 if not has_draft_content(payload):
@@ -250,8 +252,7 @@ class Composer(ComposerLayout,Form):
             if payload['scheduled_at'] and response==2:payload['due']=schedule_timestamp(payload['scheduled_at'])
             if self.value('followup').strip():payload['remind_at']=schedule_timestamp(self.value('followup'))
             self.busy = True
-            self.g.gtk_widget_set_sensitive(self.save_button, 0)
-            self.g.gtk_widget_set_sensitive(self.send_button, 0)
+            self.g.gtk_widget_set_sensitive(self.window, 0)
             self.app.background(lambda:self.app.service.compose(payload, send=response == 2), self.saved, self.failed)
         except (ValueError, OSError) as error:
             self.failed(error)
@@ -269,12 +270,12 @@ class Composer(ComposerLayout,Form):
 
     # ==========================================
     # Function: Keep a failed editor open for correction.
-    # Method: Re-enable buttons and display the bounded service error.
+    # Method: Restore all editor controls and display the bounded service error.
     # ==========================================
     def failed(self, error):
         self.busy = False
         if not self.closed:
-            self.g.gtk_widget_set_sensitive(self.save_button, 1)
+            self.g.gtk_widget_set_sensitive(self.window, 1)
             self.account_changed()
             self.set_draft_state('error',str(error))
 
@@ -333,10 +334,12 @@ class Composer(ComposerLayout,Form):
 
     # ==========================================
     # Function: Mark unsaved field and body changes without saving every keystroke.
-    # Method: Reuse the bounded autosave timer and retain errors until the user makes another edit.
+    # Method: Track edits made while an earlier local save is running on the worker.
     # ==========================================
     def draft_changed(self,*unused):
-        if not self.closed and not self.busy:self.set_draft_state('dirty',_tr('正在撰写 · 等待保存到本机'))
+        if not self.closed and not self.busy:
+            self.edit_revision=getattr(self,'edit_revision',0)+1
+            self.set_draft_state('dirty',_tr('正在撰写 · 等待保存到本机'))
 
     # ==========================================
     # Function: Persist removal of the attached history from the full editor's draft.
@@ -344,34 +347,63 @@ class Composer(ComposerLayout,Form):
     # ==========================================
     def remove_reply_history(self):
         if self.closed or self.busy:return False
-        self.reply['reply_history']={};self.last_snapshot='';self.draft_changed();return True
+        self.reply['reply_history']={};self.last_snapshot=None;self.draft_changed();return True
+
+    # ==========================================
+    # Function: Complete a timer save before a newer save, send or discard can overtake it.
+    # Method: Observe the local future on GTK and retain the dirty state of intervening edits.
+    # ==========================================
+    def finish_autosave(self):
+        future,payload,revision=self.pending_autosave
+        self.pending_autosave=None
+        try:
+            future.result()
+        except Exception as error:
+            self.set_draft_state('error',_tr('自动保存未完成：')+str(error))
+            return False
+        self.last_snapshot=payload
+        if revision==self.edit_revision:
+            if payload is None:self.set_draft_state('empty',_tr('空白草稿不会保存'))
+            else:self.set_draft_state('saved',_tr('已保存到本机 · ')+datetime.now().strftime('%H:%M:%S'))
+        self.app.update_reply_draft_cards()
+        return True
 
     # ==========================================
     # Function: Persist changed unsent editor contents automatically and on close.
-    # Method: Save locally at a bounded interval using the same stable draft identifier.
+    # Method: Share immutable strings, skip unchanged ticks and serialize periodic writes away from GTK.
     # ==========================================
     def autosave(self,force=False):
         if self.busy:return False
-        if self.closed or (not force and time.monotonic()-self.last_autosave<4):return True
+        if self.closed:return True
+        pending=getattr(self,'pending_autosave',None)
+        if pending:
+            if not force and not pending[0].done():return True
+            if not self.finish_autosave():return False
+        if not force and (getattr(self,'draft_state','dirty') in ('saved','empty') or time.monotonic()-self.last_autosave<4):
+            return True
         self.last_autosave=time.monotonic()
         payload={key:self.value(key) for key in ('account','to','cc','bcc','subject','body')}
-        payload.update({'id':self.identity,'attachments':self.attachments,'html':self.rich.html(),'scheduled_at':self.value('due'),'editor_baseline':self.editor_baseline,**self.reply})
+        payload.update({'id':self.identity,'attachments':[dict(item) for item in self.attachments],
+                        'html':self.rich.html(),'scheduled_at':self.value('due'),'editor_baseline':dict(self.editor_baseline),**self.reply})
         from .draft_content import has_draft_content
-        if not has_draft_content(payload):
-            try:self.app.service.store.delete_draft(self.identity)
-            except (ValueError,OSError,sqlite3.Error) as error:self.set_draft_state('error',_tr('空白草稿清理未完成：')+str(error));return False
-            self.last_snapshot='';self.set_draft_state('empty',_tr('空白草稿不会保存'))
-            self.app.update_reply_draft_cards();return True
         if self.value('followup').strip():
             try:payload['remind_at']=datetime.fromisoformat(self.value('followup')).timestamp()
             except ValueError:pass
-        snapshot=json.dumps(payload,sort_keys=True)
-        if snapshot==self.last_snapshot:
+        if not has_draft_content(payload):
+            payload=None
+        elif payload==self.last_snapshot:
             self.set_draft_state('saved',_tr('已保存到本机'));return True
+        service=self.app.service
+        write,args=(service.store.delete_draft,(self.identity,)) if payload is None else (service.compose,(payload,))
+        loader=getattr(self.app,'local_loader',None)
+        if not force and loader is not None and not loader.closed:
+            self.pending_autosave=(loader.actions.submit(write,*args),payload,self.edit_revision)
+            return True
         try:
-            self.app.service.compose(payload)
-            self.last_snapshot=snapshot
-            self.set_draft_state('saved',_tr('已保存到本机 · ')+datetime.now().strftime('%H:%M:%S'))
+            write(*args)
+            self.last_snapshot=payload
+            if payload is None:self.set_draft_state('empty',_tr('空白草稿不会保存'))
+            else:self.set_draft_state('saved',_tr('已保存到本机 · ')+datetime.now().strftime('%H:%M:%S'))
             self.app.update_reply_draft_cards()
             return True
         except (ValueError,OSError,sqlite3.Error) as error:

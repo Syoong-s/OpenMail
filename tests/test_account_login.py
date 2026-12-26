@@ -10,13 +10,15 @@ import time
 import unittest
 from unittest.mock import MagicMock,patch
 from urllib.parse import parse_qs,urlsplit,urlencode
-from urllib.request import urlopen
+from urllib.request import ProxyHandler,Request,build_opener
 
 from maildesk.account_login import (LoginError,PROVIDERS,browser_authorize,decode_oauth,
     detect_provider,encode_oauth,import_google_client,verify_login)
 from maildesk.config import Account
 from maildesk.credentials import authenticated,session_secret,refresh_saver
 from maildesk.desktop_profile import DesktopProfile
+
+open_local=build_opener(ProxyHandler({})).open
 
 # ==========================================
 # Function: Exercise real persistence and loopback OAuth boundaries in disposable profiles.
@@ -33,6 +35,14 @@ class AccountLoginTests(unittest.TestCase):
         self.account=Account('account-'+self.root.name.replace('_','-'),'person@example.invalid','imap.example.invalid','smtp.example.invalid')
         self.profile.save_account(asdict(self.account));self.profile.vault.save(self.account,'accepted-before')
         session_secret(self.account,'accepted-before');self.before=self.profile.config.read_bytes()
+        self.addCleanup(session_secret,self.account,'')
+
+    # ==========================================
+    # Function: Build a provider-bound synthetic account for mocked OAuth exchanges.
+    # Method: Copy the exact transport fields from the selected login template.
+    # ==========================================
+    def oauth_account(self,provider='gmail'):
+        return replace(self.account,auth='oauth2',**{k:v for k,v in PROVIDERS[provider].items() if k!='name'})
 
     # ==========================================
     # Function: Forget only synthetic in-process credentials and temporary files.
@@ -160,6 +170,71 @@ class AccountLoginTests(unittest.TestCase):
         connection.assert_not_called()
 
     # ==========================================
+    # Function: Recheck a stored or environment-supplied grant before every transport.
+    # Method: Reject an edited port or authentication mode even with an unexpired token.
+    # ==========================================
+    def test_grant_validation_outside_wizard(self):
+        account=self.oauth_account()
+        bundle=encode_oauth('google','own-client',{'access_token':'access','expires_at':time.time()+3600})
+        with patch.dict(os.environ,{account.secret_env:bundle}),patch('maildesk.account_login.token_request') as exchange:
+            self.assertEqual(account.secret(),'access')
+            for changed in (replace(account,smtp_port=587),replace(account,auth='password'),self.oauth_account('outlook')):
+                with self.assertRaises(LoginError):changed.secret()
+            invalid=encode_oauth('google','own-client',{'access_token':'access','expires_at':float('inf')})
+            with self.assertRaises(LoginError):decode_oauth(invalid)
+        exchange.assert_not_called()
+
+    # ==========================================
+    # Function: Stop the token exchange before a redirect can initiate another request.
+    # Method: Feed urllib a synthetic redirect through a mocked HTTPS response handler.
+    # ==========================================
+    def test_token_redirect_rejected_before_following(self):
+        from email.message import Message
+        from maildesk.account_login import token_request
+        response=MagicMock(code=302,msg='Redirect',headers=Message())
+        response.headers['Location']='https://example.invalid/redirect'
+        response.info.return_value=response.headers
+        with patch('urllib.request.HTTPSHandler.https_open',return_value=response) as opened:
+            with self.assertRaises(LoginError):token_request('google',{'code':'synthetic'})
+        opened.assert_called_once()
+        response.close.assert_called_once()
+
+    # ==========================================
+    # Function: Accept a refresh initiated with only a CLI environment credential.
+    # Method: Reuse the rotated in-memory value without mutating the caller's environment or vault.
+    # ==========================================
+    def test_environment_refresh(self):
+        account=self.account=self.oauth_account()
+        initial=encode_oauth('google','own-client',{'access_token':'expired','refresh_token':'old','expires_at':0})
+        token={'access_token':'fresh','expires_at':time.time()+3600}
+        with patch.dict(os.environ,{account.secret_env:initial}),patch('maildesk.account_login.token_request',return_value=token) as exchange:
+            self.assertEqual(account.secret(),'fresh')
+            self.assertEqual(account.secret(),'fresh')
+            self.assertEqual(os.environ[account.secret_env],initial)
+            self.assertEqual(decode_oauth(session_secret(account))['refresh_token'],'old')
+            self.assertEqual(self.profile.vault.get(account),'')
+        exchange.assert_called_once()
+
+    # ==========================================
+    # Function: Discard a stale result if an environment credential changes during exchange.
+    # Method: Replace only the test's patched environment and inspect the in-memory session.
+    # ==========================================
+    def test_environment_change_cancels_refresh(self):
+        account=self.account=self.oauth_account()
+        initial=encode_oauth('google','own-client',{'access_token':'expired','refresh_token':'old','expires_at':0})
+        # ==========================================
+        # Function: Replace the CLI credential before returning a delayed response.
+        # Method: Simulate an external reconfiguration without making a network request.
+        # ==========================================
+        def exchange(*unused):
+            os.environ[account.secret_env]='updated'
+            return {'access_token':'obsolete','expires_at':time.time()+3600}
+        with patch.dict(os.environ,{account.secret_env:initial}),patch('maildesk.account_login.token_request',side_effect=exchange):
+            with self.assertRaises(LoginError):account.secret()
+            self.assertEqual(session_secret(account),'')
+            self.assertEqual(account.secret(),'updated')
+
+    # ==========================================
     # Function: Verify real callback state/path and code-to-PKCE binding without external traffic.
     # Method: Send one invalid local callback followed by the valid callback to the actual listener.
     # ==========================================
@@ -173,15 +248,18 @@ class AccountLoginTests(unittest.TestCase):
             query=parse_qs(urlsplit(url).query);seen.update(query)
             # ==========================================
             # Function: Submit local callback requests without logging code-bearing URLs.
-            # Method: Reject the first bad state and complete the second authenticated callback.
+            # Method: Reject a bad state, Host and ambiguous outcome before the legitimate callback.
             # ==========================================
             def redirect():
                 from urllib.error import HTTPError
                 wrong=query['redirect_uri'][0]+'?'+urlencode({'state':'wrong','code':'not-accepted'})
-                try:urlopen(wrong,timeout=2)
+                try:open_local(wrong,timeout=2)
                 except HTTPError as error:seen['bad_status']=error.code;error.close()
                 target=query['redirect_uri'][0]+'?'+urlencode({'state':query['state'][0],'code':'synthetic-code'})
-                with urlopen(target,timeout=2) as response:seen['accepted_status']=response.status
+                for name,request in (('host',Request(target,headers={'Host':'invalid.test'})),('both',target+'&error=denied')):
+                    try:open_local(request,timeout=2).close()
+                    except HTTPError as error:seen[name]=error.code;error.close()
+                with open_local(target,timeout=2) as response:seen['accepted_status']=response.status
             thread=threading.Thread(target=redirect);threads.append(thread);thread.start();return True
         token={'access_token':'synthetic-access','refresh_token':'synthetic-refresh','expires_at':time.time()+3600}
         with patch('maildesk.account_login.token_request',return_value=token) as exchange:
@@ -192,6 +270,7 @@ class AccountLoginTests(unittest.TestCase):
         self.assertEqual(seen['code_challenge'][0],base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('='))
         self.assertEqual(seen['code_challenge_method'],['S256']);self.assertEqual(request['code'],'synthetic-code')
         self.assertEqual(seen['bad_status'],400);self.assertEqual(seen['accepted_status'],200)
+        self.assertEqual((seen['host'],seen['both']),(400,400))
         self.assertEqual(decode_oauth(bundle)['refresh_token'],'synthetic-refresh')
         port=urlsplit(seen['redirect_uri'][0]).port
         self.assert_listener_closed(port)
@@ -236,7 +315,7 @@ class AccountLoginTests(unittest.TestCase):
     # Method: Share the per-account refresh lock across five actual worker threads.
     # ==========================================
     def test_refresh_rotation_concurrency_and_restart(self):
-        account=replace(self.account,auth='oauth2');self.account=account
+        account=self.account=self.oauth_account()
         initial=encode_oauth('google','own-client',{'access_token':'expired','refresh_token':'old-refresh','expires_at':time.time()-1})
         self.profile.save_account(asdict(account));self.profile.vault.save(account,initial);session_secret(account,initial)
         refresh_saver(account,self.profile.vault.save);results=[]
@@ -255,7 +334,7 @@ class AccountLoginTests(unittest.TestCase):
     # Method: Fail refresh and require a safe relogin error without changing encrypted tokens.
     # ==========================================
     def test_refresh_failure_does_not_replace_grant(self):
-        account=replace(self.account,auth='oauth2');self.account=account
+        account=self.account=self.oauth_account('outlook')
         initial=encode_oauth('microsoft','own-client',{'access_token':'expired','refresh_token':'revoked','expires_at':time.time()-1})
         session_secret(account,initial)
         with patch('maildesk.account_login.token_request',side_effect=LoginError('请重新登录')):
@@ -267,7 +346,7 @@ class AccountLoginTests(unittest.TestCase):
     # Method: Pause token HTTP in a worker, forget immediately, then release its response.
     # ==========================================
     def test_forget_during_refresh_does_not_wait_or_resurrect(self):
-        account=replace(self.account,auth='oauth2');self.account=account
+        account=self.account=self.oauth_account()
         initial=encode_oauth('google','own-client',{'access_token':'expired','refresh_token':'old','expires_at':time.time()-1})
         self.profile.save_account(asdict(account));self.profile.vault.save(account,initial);session_secret(account,initial)
         refresh_saver(account,self.profile.vault.save);entered=threading.Event();release=threading.Event();outcomes=[]
@@ -296,7 +375,7 @@ class AccountLoginTests(unittest.TestCase):
     # Method: Replace the same logical account under a new identity before old HTTP completes.
     # ==========================================
     def test_changed_connection_rejects_old_refresh_persistence(self):
-        old=replace(self.account,auth='oauth2');self.account=old
+        old=self.account=self.oauth_account()
         initial=encode_oauth('google','own-client',{'access_token':'expired','refresh_token':'old','expires_at':time.time()-1})
         self.profile.save_account(asdict(old));self.profile.vault.save(old,initial);session_secret(old,initial)
         refresh_saver(old,self.profile.vault.save)
@@ -342,7 +421,7 @@ class AccountLoginTests(unittest.TestCase):
             # Method: Close the HTTP response immediately without retaining its URL.
             # ==========================================
             def redirect():
-                with urlopen(query['redirect_uri'][0]+'?'+urlencode({'state':query['state'][0],'error':'access_denied'}),timeout=2):pass
+                with open_local(query['redirect_uri'][0]+'?'+urlencode({'state':query['state'][0],'error':'access_denied'}),timeout=2):pass
             thread=threading.Thread(target=redirect);threads.append(thread);thread.start();return True
         with patch('maildesk.account_login.token_request') as exchange:
             with self.assertRaises(LoginError):browser_authorize('microsoft','own-client',opener=opener,timeout=3)

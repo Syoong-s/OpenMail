@@ -10,8 +10,7 @@ import json
 import shlex
 import threading
 from datetime import timezone
-from email import policy
-from email.parser import BytesParser
+from .mime import parse_mime
 from email.utils import parsedate_to_datetime
 
 from .participant_identity import conversation_envelope, own_identities, parse_participants
@@ -50,7 +49,7 @@ def _needs_payload_verification(parsed):
 # Method: Hash ordered decoded parts, excluding multipart boundaries and top headers.
 # ==========================================
 def _payload_fingerprint(raw):
-    message = BytesParser(policy=policy.default).parsebytes(raw)
+    message = parse_mime(raw)
     evidence = []
     for part in message.walk():
         metadata = [part.get_content_type(), part.get_content_disposition(),

@@ -56,11 +56,17 @@ class Store(OrganizationStore):
                 CREATE TABLE IF NOT EXISTS folders (
                     account TEXT NOT NULL, folder TEXT NOT NULL, validity TEXT NOT NULL,
                     PRIMARY KEY(account, folder));
+                CREATE TABLE IF NOT EXISTS oversized_messages (
+                    account TEXT NOT NULL, folder TEXT NOT NULL, validity TEXT NOT NULL, uid TEXT NOT NULL,
+                    PRIMARY KEY(account,folder,validity,uid)) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, account TEXT NOT NULL, draft TEXT NOT NULL,
                     raw BLOB, envelope TEXT, message_id TEXT, state TEXT NOT NULL,
                     due REAL NOT NULL, error TEXT NOT NULL DEFAULT '',
                     copy_status TEXT NOT NULL DEFAULT '', created REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS job_delivery_due ON jobs(due) WHERE state='queued';
+                CREATE INDEX IF NOT EXISTS job_message ON jobs(account,message_id,id) WHERE message_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS job_created ON jobs(created DESC,id DESC);
             ''')
             self.migrate_organization(db)
             from .address_book import initialize as initialize_address_book
@@ -78,8 +84,13 @@ class Store(OrganizationStore):
             self.activity_revision=db.execute("SELECT value FROM navigation_revision WHERE topic='activity'").fetchone()[0]
             from .thread_graph import initialize_graph
             initialize_graph(db)
+            from .mail_notices import initialize as initialize_notices
+            initialize_notices(db)
             from .filter_rules import initialize as initialize_filters
             initialize_filters(db)
+            # Empty profiles have no pre-upgrade mail. New arrivals use the current classifier.
+            db.execute("""INSERT OR IGNORE INTO preferences(key,value)
+                          SELECT 'verification_classifier_revision','1' WHERE NOT EXISTS (SELECT 1 FROM messages)""")
             db.execute("UPDATE jobs SET state='uncertain', error='上次程序在发送过程中退出，需先核对服务商已发送邮件' WHERE state='sending'")
             self._message_columns=','.join('"'+row['name'].replace('"','""')+'"'
                 for row in db.execute('PRAGMA table_info(messages)') if row['name']!='raw')
@@ -140,12 +151,12 @@ class Store(OrganizationStore):
             if existing:
                 identity=existing['id']
             db.execute('''INSERT INTO messages
-                (id,account,folder,validity,uid,message_id,thread_id,sender,subject,body,timestamp,category,reason,parsed,raw,seen)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                (id,account,folder,validity,uid,message_id,thread_id,sender,subject,body,timestamp,category,reason,parsed,raw,seen,received_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET seen=coalesce((SELECT seen FROM pending_read_flags WHERE message=excluded.id),excluded.seen), remote_gone=0''',
                 (identity, account, folder, str(validity), str(uid), message['message_id'], thread,
                  message['sender'], message['subject'], message['body'], message['timestamp'], category, reason,
-                 json.dumps(message, ensure_ascii=False), raw, int(seen)))
+                 json.dumps(message, ensure_ascii=False), raw, int(seen), _received_at))
             if not existing:
                 from .filter_rules import observe as observe_filter_source
                 observe_filter_source(db,identity,account,folder,str(validity),str(uid),message['message_id'],_received_at)
@@ -181,24 +192,52 @@ class Store(OrganizationStore):
     # ==========================================
     def mailbox(self, account, folder, validity):
         with self.db() as db:
-            db.execute('UPDATE messages SET remote_gone=1 WHERE account=? AND folder=? AND validity<>? AND id NOT IN (SELECT message FROM pending_moves)', (account, folder, validity))
-            db.execute('INSERT INTO folders(account,folder,validity) VALUES(?,?,?) ON CONFLICT(account,folder) DO UPDATE SET validity=excluded.validity', (account, folder, validity))
+            db.execute('UPDATE messages SET remote_gone=1 WHERE account=? AND folder=? AND validity<>? AND remote_gone=0 AND id NOT IN (SELECT message FROM pending_moves)', (account, folder, validity))
+            db.execute('DELETE FROM oversized_messages WHERE account=? AND folder=? AND validity<>?', (account, folder, validity))
+            db.execute('''INSERT INTO folders(account,folder,validity) VALUES(?,?,?) ON CONFLICT(account,folder)
+                DO UPDATE SET validity=excluded.validity WHERE folders.validity<>excluded.validity''', (account, folder, validity))
             known={r['uid'] for r in db.execute('SELECT uid FROM messages WHERE account=? AND folder=? AND validity=? AND remote_gone=0', (account, folder, validity))}
             known.update(r[0] for r in db.execute('SELECT source_uid FROM pending_moves WHERE account=? AND source_folder=? AND source_validity=?',(account,folder,validity)))
             return known
 
     # ==========================================
-    # Function: Reconcile cached UIDs against a complete server snapshot.
-    # Method: Flag disappeared messages and refresh observed read flags in one transaction.
+    # Function: Avoid retrying permanently oversized mail ahead of older missing sources.
+    # Method: Read only rejected UID atoms from this account, folder and generation.
     # ==========================================
-    def reconcile(self, account, folder, validity, all_uids, flags):
+    def oversized_uids(self, account, folder, validity):
         with self.db() as db:
-            rows = db.execute('SELECT id,uid FROM messages WHERE account=? AND folder=? AND validity=?', (account, folder, validity)).fetchall()
-            for row in rows:
-                gone = row['uid'] not in all_uids
-                db.execute('UPDATE messages SET remote_gone=? WHERE id=?', (int(gone), row['id']))
-                if row['uid'] in flags:
-                    db.execute('UPDATE messages SET seen=coalesce((SELECT seen FROM pending_read_flags WHERE message=?),?) WHERE id=?', (row['id'],int(flags[row['uid']]),row['id']))
+            return {row[0] for row in db.execute('''SELECT uid FROM oversized_messages
+                WHERE account=? AND folder=? AND validity=?''', (account, folder, validity))}
+
+    # ==========================================
+    # Function: Reconcile cached membership, read flags and stars without rewriting unchanged messages.
+    # Method: Page the UID index under one writer snapshot, giving pending local intents precedence.
+    # ==========================================
+    def reconcile(self, account, folder, validity, all_uids, flags, stars=None):
+        stars = stars or {}
+        last_uid = ''
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            while True:
+                rows = db.execute('''SELECT m.id,m.uid,m.remote_gone,m.seen,m.pinned,
+                        r.seen AS local_seen,p.seen AS local_pinned
+                    FROM messages m LEFT JOIN pending_read_flags r ON r.message=m.id
+                    LEFT JOIN pending_pinned_flags p ON p.message=m.id
+                    WHERE m.account=? AND m.folder=? AND m.validity=? AND m.uid>?
+                    ORDER BY m.uid LIMIT 512''', (account, folder, validity, last_uid)).fetchall()
+                changes = []
+                for identity, uid, gone, seen, pinned, local_seen, local_pinned in rows:
+                    new_seen = flags.get(uid, seen) if local_seen is None else local_seen
+                    new_pinned = stars.get(uid, pinned) if local_pinned is None else local_pinned
+                    state = (uid not in all_uids, new_seen, new_pinned)
+                    if state != (gone, seen, pinned):
+                        changes.append((*state, identity))
+                if changes:
+                    db.executemany('UPDATE messages SET remote_gone=?,seen=?,pinned=? WHERE id=?', changes)
+                if len(rows) < 512:
+                    break
+                last_uid = rows[-1]['uid']
+                del rows, changes
 
     # ==========================================
     # Function: Persist reading immediately, including while the provider is offline.
@@ -245,7 +284,7 @@ class Store(OrganizationStore):
 
     # ==========================================
     # Function: Query filtered mail and paginated summaries.
-    # Method: Build whitelisted predicates; keep arbitrary search values bound.
+    # Method: Read compact display fields with a compatibility fallback until old caches finish backfill.
     # ==========================================
     def list_messages(self, view='inbox', category='', account='', search='', offset=0, limit=100, folder='', all_items=False):
         where, values = ['remote_gone=0'], []
@@ -294,11 +333,22 @@ class Store(OrganizationStore):
         where.extend(predicates);values.extend(parameters)
         predicate=' AND '.join(where)
         with self.db() as db:
-            total=db.execute('SELECT count(*) FROM messages WHERE '+predicate,values).fetchone()[0]
+            if not all_items:
+                total=db.execute('SELECT count(*) FROM messages WHERE '+predicate,values).fetchone()[0]
             page='' if all_items else ' LIMIT ? OFFSET ?'
             parameters=values if all_items else values+[min(max(limit,1),200),max(offset,0)]
-            rows=db.execute("SELECT id,account,folder,thread_id,sender,json_extract(parsed,'$.sender_name') AS sender_name,coalesce(json_array_length(parsed,'$.attachments'),0) AS attachments_count,subject,substr(body,1,160) AS preview,timestamp,category,reason,seen,pinned,"+effective_priority+" AS priority,(archived=1 OR "+special+"='archive') AS archived,snoozed_until,reminder,aside,(done=1 OR archived=1 OR "+special+"='archive') AS done,(SELECT count(*) FROM read_receipts r JOIN jobs j ON j.id=r.job WHERE j.account=messages.account AND j.message_id=messages.message_id) AS receipts FROM messages WHERE "+predicate+' ORDER BY timestamp DESC'+page,parameters).fetchall()
-        return {'items':[dict(r) for r in rows],'total':total}
+            rows=db.execute(f"""SELECT id,account,folder,thread_id,sender,
+                    coalesce(d.sender_name,json_extract(parsed,'$.sender_name')) AS sender_name,
+                    coalesce(d.attachment_count,json_array_length(parsed,'$.attachments'),0) AS attachments_count,
+                    subject,coalesce(d.preview,substr(body,1,160)) AS preview,timestamp,category,reason,seen,pinned,
+                    {effective_priority} AS priority,(archived=1 OR {special}='archive') AS archived,
+                    snoozed_until,reminder,aside,(done=1 OR archived=1 OR {special}='archive') AS done,
+                    (SELECT count(*) FROM read_receipts r JOIN jobs j ON j.id=r.job
+                        WHERE j.account=messages.account AND j.message_id=messages.message_id) AS receipts
+                FROM messages LEFT JOIN message_display d ON d.message=messages.id
+                WHERE {predicate} ORDER BY timestamp DESC{page}""",parameters)
+            items = [dict(row) for row in rows]
+        return {'items':items,'total':len(items) if all_items else total}
 
     # ==========================================
     # Function: Read visible row labels without loading full MIME bodies or raw data.
@@ -312,6 +362,17 @@ class Store(OrganizationStore):
                 for row in db.execute('SELECT message,label FROM message_labels WHERE message IN ('+','.join('?' for _ in page)+') ORDER BY label',page):
                     result[row['message']].append(row['label'])
         return result
+
+    # ==========================================
+    # Function: Retrieve only the original bytes for export, image and attachment readers.
+    # Method: Avoid materializing parsed JSON, text, flags and labels when the caller only needs MIME.
+    # ==========================================
+    def raw_message(self, identity):
+        with self.db() as db:
+            row = db.execute('SELECT raw FROM messages WHERE id=?', (identity,)).fetchone()
+        if row is None:
+            raise KeyError(_tr('邮件不存在'))
+        return row[0]
 
     # ==========================================
     # Function: Read a message or fail explicitly.
@@ -332,25 +393,35 @@ class Store(OrganizationStore):
                 if item['label'] is None:result['sender_policy']=item['policy']
                 else:result['labels'].append(item['label'])
         result['parsed']=json.loads(result['parsed'])
+        if result['body'] == result['parsed'].get('body'):
+            result['body'] = result['parsed']['body']
         if result.get('folder_special')=='archive':result['archived']=result['done']=1
         elif result['archived']:result['done']=1
         return result
 
     # ==========================================
     # Function: Read mutable mail state without parsing MIME or loading body strings.
-    # Method: Use a small indexed projection for native actions and read-flag commits.
+    # Method: Fetch only small fields, adding labels and computed policies for the open reader.
     # ==========================================
-    def state(self,identity):
+    def state(self,identity,*,reader=False):
         with self.db() as db:
+            if reader and not db.in_transaction:
+                db.execute('BEGIN')
             row=db.execute('''SELECT m.id,m.account,m.folder,m.validity,m.uid,m.remote_gone,m.seen,m.pinned,m.priority,
-                m.category,m.aside,m.snoozed_until,m.reminder,coalesce(f.special,'') AS folder_special,
+                m.category,m.reason,m.override,m.aside,m.snoozed_until,m.reminder,coalesce(f.special,'') AS folder_special,
                 (m.trashed=1 OR coalesce(f.special,'')='trash') AS trashed,
                 (m.spam=1 OR coalesce(f.special,'')='spam') AS spam,
                 (m.done=1 OR m.archived=1 OR coalesce(f.special,'')='archive') AS done,
                 (m.archived=1 OR coalesce(f.special,'')='archive') AS archived
                 FROM messages m LEFT JOIN folders f ON f.account=m.account AND f.folder=m.folder WHERE m.id=?''',(identity,)).fetchone()
-        if row is None:raise KeyError(_tr('邮件不存在'))
-        return dict(row)
+            if row is None:raise KeyError(_tr('邮件不存在'))
+            result = dict(row)
+            if reader:
+                result.update(db.execute(f'''SELECT {EFFECTIVE_PRIORITY_SQL} AS effective_priority,
+                    {SENDER_POLICY_SQL} AS sender_policy FROM messages WHERE id=?''', (identity,)).fetchone())
+                result['labels'] = [item[0] for item in db.execute(
+                    'SELECT label FROM message_labels WHERE message=? ORDER BY label', (identity,))]
+            return result
 
     # ==========================================
     # Function: Show cached members of the same RFC conversation.
@@ -369,8 +440,9 @@ class Store(OrganizationStore):
     def update(self, identity, changes):
         if not changes or set(changes) - {'seen', 'pinned', 'priority', 'archived', 'category', 'learn_sender'}:
             raise ValueError(_tr('无效邮件操作'))
-        message = self.get(identity)
         with self.db() as db:
+            message = db.execute('SELECT account,sender FROM messages WHERE id=?', (identity,)).fetchone()
+            if message is None:raise KeyError(_tr('邮件不存在'))
             for flag in ('seen', 'pinned', 'priority', 'archived'):
                 if flag in changes:
                     if not isinstance(changes[flag], bool):
@@ -389,28 +461,64 @@ class Store(OrganizationStore):
 
     # ==========================================
     # Function: Reapply rules to messages without individual overrides.
-    # Method: Read parsed metadata and evaluate the independent classifier again.
+    # Method: Stream one parsed message at a time, cache rules per account and commit only changed rows in pages.
     # ==========================================
     def reclassify(self):
+        enabled = self.preference('recognition_enabled', True)
+        senders = {}
+        count = last = 0
         with self.db() as db:
-            rows = db.execute('SELECT id,account,parsed FROM messages WHERE override IS NULL').fetchall()
-        for row in rows:
-            category, reason = classify(json.loads(row['parsed']), self.sender_rules(row['account']), self.rules,self.preference('recognition_enabled',True))
+            end = db.execute('SELECT coalesce(max(rowid),0) FROM messages').fetchone()[0]
+        while last < end:
+            updates = []
+            processed = 0
             with self.db() as db:
-                db.execute('UPDATE messages SET category=?,reason=? WHERE id=? AND override IS NULL', (category, reason, row['id']))
-        return len(rows)
+                rows = db.execute('''SELECT rowid,id,account,parsed,category,reason FROM messages
+                    WHERE rowid>? AND rowid<=? AND override IS NULL ORDER BY rowid LIMIT 128''', (last, end))
+                for row in rows:
+                    last = row['rowid']
+                    processed += 1
+                    account = row['account']
+                    if account not in senders:
+                        senders[account] = self.sender_rules(account)
+                    result = classify(json.loads(row['parsed']), senders[account], self.rules, enabled)
+                    previous = (row['category'], row['reason'])
+                    if result != previous:
+                        updates.append((*result, row['id'], *previous))
+                if updates:
+                    db.executemany('''UPDATE messages SET category=?,reason=?
+                        WHERE id=? AND override IS NULL AND category=? AND reason=?''', updates)
+            count += processed
+            if processed < 128:
+                break
+        return count
 
     # ==========================================
-    # Function: Save a new or edited local draft.
-    # Method: Permit editing only while its state is draft.
+    # Function: Save an editable draft or commit the exact draft and outgoing MIME in one operation.
+    # Method: Guard by state and write the already decoded chat fields without parsing attachments in a trigger.
     # ==========================================
-    def save_draft(self, account, draft, identity=None):
+    def save_draft(self, account, draft, identity=None, *, delivery=None):
         identity = identity or uuid.uuid4().hex
+        raw, envelope, message_id, due = delivery or (None, None, None, 0)
+        state = 'queued' if delivery else 'draft'
+        encoded = json.dumps(draft, ensure_ascii=False)
         with self.db() as db:
-            row = db.execute('SELECT state FROM jobs WHERE id=?', (identity,)).fetchone()
-            if row and row['state'] != 'draft':
+            cursor = db.execute('''INSERT INTO jobs(id,account,draft,state,due,created,raw,envelope,message_id)
+                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                    account=excluded.account,draft=excluded.draft,state=excluded.state,due=excluded.due,
+                    raw=excluded.raw,envelope=excluded.envelope,message_id=excluded.message_id,error='',copy_status=''
+                WHERE jobs.state='draft' ''', (identity,account,encoded,state,due,time.time(),raw,
+                                                json.dumps(envelope) if delivery else None,message_id))
+            if cursor.rowcount != 1:
                 raise ValueError(_tr('该邮件已进入发送队列，不能覆盖'))
-            db.execute('INSERT INTO jobs(id,account,draft,state,due,created) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET account=excluded.account,draft=excluded.draft', (identity, account, json.dumps(draft, ensure_ascii=False), 'draft', 0, time.time()))
+            db.execute('''INSERT INTO chat_job_index(job,chat_key,preview) VALUES(?,?,?)
+                ON CONFLICT(job) DO UPDATE SET chat_key=excluded.chat_key,preview=excluded.preview''',
+                (identity, draft.get('chat_key') or '', (draft.get('body') or '')[:100]))
+            if delivery:
+                db.execute("""INSERT INTO preferences VALUES('last_from_account',?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (json.dumps(account),))
+        if delivery and getattr(self._preference_scope,'values',None) is not None:
+            self._preference_scope.values['last_from_account'] = account
         return identity
 
     # ==========================================
@@ -425,16 +533,21 @@ class Store(OrganizationStore):
 
     # ==========================================
     # Function: Claim one due delivery without double sending.
-    # Method: Acquire a write lock before selecting and transitioning the job.
+    # Method: Claim under a write lock, projecting only delivery metadata alongside the wire payload.
     # ==========================================
     def claim(self):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT * FROM jobs WHERE state='queued' AND due<=? ORDER BY due LIMIT 1", (time.time(),)).fetchone()
+            row = db.execute("""SELECT id,account,raw,envelope,message_id,due,
+                json_extract(draft,'$.sender_email','$.remind_at','$.reply_source','$.done_after_send') AS options
+                FROM jobs WHERE state='queued' AND due<=? ORDER BY due LIMIT 1""", (time.time(),)).fetchone()
             if row is None:
                 return None
             db.execute("UPDATE jobs SET state='sending' WHERE id=?", (row['id'],))
-            return dict(row)
+            job = dict(row)
+            keys = ('sender_email', 'remind_at', 'reply_source', 'done_after_send')
+            job.update(zip(keys, json.loads(job.pop('options')), strict=True))
+            return job
 
     # ==========================================
     # Function: Record the terminal delivery result independently of sent-copy status.
@@ -539,19 +652,19 @@ class Store(OrganizationStore):
 
     # ==========================================
     # Function: Change one pending delivery time atomically without replaying sent messages.
-    # Method: Accept now/future timestamps and compare-and-update queued state in one transaction.
+    # Method: Check the reminder and update only the schedule without deserializing outgoing attachments.
     # ==========================================
     def reschedule(self, identity, due):
         if not isinstance(due,(int,float)) or not time.time()-2<=due<=time.time()+366*86400:
             raise ValueError(_tr('发送时间无效'))
         with self.db() as db:
-            row=db.execute("SELECT draft FROM jobs WHERE id=? AND state='queued'",(identity,)).fetchone()
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute("SELECT json_extract(draft,'$.remind_at') FROM jobs WHERE id=? AND state='queued'",(identity,)).fetchone()
             if not row:raise ValueError(_tr('只能修改尚未开始投递的计划'))
-            draft=json.loads(row['draft'])
-            if draft.get('remind_at') and due>=draft['remind_at']:raise ValueError(_tr('发送时间不能晚于未回复提醒；请取消计划后调整提醒'))
+            if row[0] and due>=row[0]:raise ValueError(_tr('发送时间不能晚于未回复提醒；请取消计划后调整提醒'))
             from datetime import datetime
-            draft['scheduled_at']=datetime.fromtimestamp(due).isoformat(timespec='minutes') if due>time.time()+1 else ''
-            cursor=db.execute("UPDATE jobs SET due=?,draft=? WHERE id=? AND state='queued'",(due,json.dumps(draft,ensure_ascii=False),identity))
+            schedule=datetime.fromtimestamp(due).isoformat(timespec='minutes') if due>time.time()+1 else ''
+            cursor=db.execute("UPDATE jobs SET due=?,draft=json_set(draft,'$.scheduled_at',?) WHERE id=? AND state='queued'",(due,schedule,identity))
             if cursor.rowcount!=1:raise ValueError(_tr('只能修改尚未开始投递的计划'))
 
     # ==========================================

@@ -187,7 +187,8 @@ class MailUpdatesUI:
     def mail_changed(self,identities=()):
         store=self.service.store
         for identity in identities:
-            try:message=store.state(identity)
+            opened = bool(self.current and self.current.get('id') == identity and self.selected == identity)
+            try:message=store.state(identity,reader=opened)
             except KeyError:self.discard_mail_card(identity);continue
             in_destination=self.view=='folder' and self.folder_account==message['account'] and self.folder_path==message['folder']
             removed=not in_destination and (message['trashed'] or message['spam'] or message['remote_gone'] or self.view=='inbox' and message['archived'])
@@ -198,9 +199,15 @@ class MailUpdatesUI:
                 if card:
                     card['metadata'].update({key:message[key] for key in ('seen','done','pinned','archived','folder')})
                     surface.update_card_actions(card)
-            if self.current and self.current.get('id')==identity:
-                self.current.update({key:message[key] for key in ('seen','done','pinned','archived','folder','folder_special','aside','spam','snoozed_until','reminder')})
-                self.current['labels']=store.labels_for([identity])[identity]
+            if opened and self.current:
+                changed = any(self.current.get(key) != message[key] for key in ('category', 'reason'))
+                tags = any(self.current.get(key) != message[key] for key in ('labels','snoozed_until','reminder','aside','done'))
+                self.current.update(message)
+                if changed:
+                    from .i18n import system_message
+                    self.g.label(self.widget('reason'),system_message(message['reason']))
+                    self.g.gtk_combo_box_set_active_id(self.widget('message_category'),message['category'].encode())
+                if tags:self.render_message_tags(self.current)
                 self.sync_mail_menu(self.current)
                 for key in ('seen','done','pin','archive'):
                     active=bool(message[{'pin':'pinned','archive':'archived'}.get(key,key)])

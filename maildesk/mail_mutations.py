@@ -25,15 +25,18 @@ def initialize(db):
             UPDATE navigation_revision SET value=value+1 WHERE topic='mail'; END;
         CREATE TRIGGER IF NOT EXISTS mail_revision_delete AFTER DELETE ON messages BEGIN
             UPDATE navigation_revision SET value=value+1 WHERE topic='mail'; END;
-        CREATE TRIGGER IF NOT EXISTS mail_revision_update AFTER UPDATE ON messages
+        DROP TRIGGER IF EXISTS mail_revision_update;
+        CREATE TRIGGER IF NOT EXISTS mail_revision_update_v2 AFTER UPDATE ON messages
         WHEN old.folder<>new.folder OR old.seen<>new.seen OR old.pinned<>new.pinned
           OR old.priority<>new.priority OR old.archived<>new.archived OR old.done<>new.done
           OR old.remote_gone<>new.remote_gone OR old.category<>new.category
           OR old.aside<>new.aside OR old.snoozed_until<>new.snoozed_until
+          OR old.reason<>new.reason OR old.reminder<>new.reminder
+          OR old.trashed<>new.trashed OR old.spam<>new.spam
         BEGIN UPDATE navigation_revision SET value=value+1 WHERE topic='mail'; END;
         UPDATE pending_moves SET state='uncertain' WHERE state='sending';
     ''')
-    for table in ('message_labels','sender_policy','priority_senders','folders'):
+    for table in ('message_labels','sender_policy','priority_senders','folders','read_receipts'):
         for operation in ('INSERT','UPDATE','DELETE'):
             db.execute('CREATE TRIGGER IF NOT EXISTS mutation_revision_'+table+'_'+operation+' AFTER '+operation+' ON '+table+" BEGIN UPDATE navigation_revision SET value=value+1 WHERE topic='mail'; END")
     db.executescript('''CREATE TRIGGER IF NOT EXISTS mutation_cleanup AFTER DELETE ON messages BEGIN
@@ -171,6 +174,21 @@ def acknowledge_move(store, row, destination, mapping):
 
 
 # ==========================================
+# Function: Identify a message for move recovery without loading the decoded body.
+# Method: Read the identifier and stream the original MIME blob in one SQLite snapshot.
+# ==========================================
+def transfer_evidence(store, identity):
+    from .cache_maintenance import raw_digest
+    with store.db() as db:
+        if not db.in_transaction:
+            db.execute('BEGIN')
+        row = db.execute('SELECT rowid,message_id FROM messages WHERE id=?', (identity,)).fetchone()
+        if row is None:
+            raise KeyError(_tr('邮件不存在'))
+        return {'message_id': row[1], 'digest': raw_digest(db, row[0])}
+
+
+# ==========================================
 # Function: Push coalesced moves without replaying an ambiguous destructive command.
 # Method: Record sending before I/O, recover uncertain outcomes by exact payload, back off failures.
 # ==========================================
@@ -187,7 +205,7 @@ def flush_moves(service, should_yield=lambda:False):
         try:
             if row['state'] in ('uncertain','confirming','sending'):
                 destination=row['attempted_destination']
-                mapping=folders.recover_transfer(account,source,destination,store.get(row['message'],raw=True),confirmed=row['state']=='confirming')
+                mapping=folders.recover_transfer(account,source,destination,transfer_evidence(store,row['message']),confirmed=row['state']=='confirming')
                 if mapping:acknowledge_move(store,row,destination,mapping);continue
                 # Recovery proved source exists and no matching destination; a later pass may retry.
                 with store.db() as db:db.execute("UPDATE pending_moves SET state='pending',retry_at=0,error='' WHERE message=?",(row['message'],))
@@ -203,7 +221,7 @@ def flush_moves(service, should_yield=lambda:False):
             if mapping:acknowledge_move(store,row,destination,mapping)
             else:
                 with store.db() as db:db.execute("UPDATE pending_moves SET state='confirming' WHERE message=?",(row['message'],))
-                mapping=folders.recover_transfer(account,source,destination,store.get(row['message'],raw=True),confirmed=True)
+                mapping=folders.recover_transfer(account,source,destination,transfer_evidence(store,row['message']),confirmed=True)
                 if mapping:acknowledge_move(store,row,destination,mapping)
         except Exception:
             with store.db() as db:

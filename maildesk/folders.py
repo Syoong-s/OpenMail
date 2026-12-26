@@ -105,7 +105,7 @@ def valid_path(path):
 # Method: Use imaplib commands and quote Unicode paths through the existing transport.
 # ==========================================
 def mutate_folder(account, operation, path, target=''):
-    from .transport import imap_connection,mailbox_name,checked
+    from .transport import imap_connection,mailbox_name,checked,search_uids
     path=valid_path(path)
     if operation not in ('create','rename','delete','subscribe','unsubscribe'):
         raise ValueError(_tr('未知文件夹操作'))
@@ -115,7 +115,7 @@ def mutate_folder(account, operation, path, target=''):
         with imap_connection(account) as client:
             checked(client.select(mailbox_name(path),readonly=True),_tr('检查文件夹'))
             snapshot=checked(client.uid('SEARCH',None,'ALL'),_tr('检查剩余邮件'))
-            if any(row and row.strip() for row in snapshot):
+            if search_uids(snapshot):
                 raise ValueError(_tr('服务器文件夹仍有邮件，请先移出全部邮件'))
         # Reconnect in authenticated state; neither CLOSE nor optional UNSELECT is required.
     with imap_connection(account) as client:
@@ -184,30 +184,34 @@ def transfer_selected(client,message,destination,copy=False):
 # ==========================================
 def recover_transfer(account,source,destination,message,confirmed=False):
     import hashlib
-    from .transport import imap_connection,checked,mailbox_name,uid_validity
+    from .transport import imap_connection,checked,mailbox_name,uid_validity,search_uids
     from .mime import MAX_MESSAGE_BYTES
     with imap_connection(account) as client:
         checked(client.select(mailbox_name(source['folder']),readonly=True),_tr('核对移动来源'))
         if uid_validity(client)!=source['validity']:raise ValueError(_tr('移动来源的 UID 世代已变化，需要核对服务器'))
         rows=checked(client.uid('FETCH',source['uid'],'(UID)'),_tr('核对来源 UID'))
-        exists=any(re.search(rb'\bUID '+source['uid'].encode()+rb'\b',r[0] if isinstance(r,tuple) else r) for r in rows if isinstance(r,(bytes,tuple)))
+        exists=any(re.search(rb'\bUID '+source['uid'].encode()+rb'\b',r[0] if isinstance(r,tuple) else r,re.I) for r in rows if isinstance(r,(bytes,tuple)))
         checked(client.select(mailbox_name(destination),readonly=True),_tr('核对移动目标'))
         validity=uid_validity(client)
         mid=message['message_id']
         if not mid or any(ord(c)<32 or ord(c)>126 for c in mid):raise ValueError(_tr('邮件标识不可用于安全恢复'))
         quoted='"'+mid.replace('\\','\\\\').replace('"','\\"')+'"'
         rows=checked(client.uid('SEARCH',None,'HEADER','Message-ID',quoted),_tr('查找移动结果'))
-        candidates=b' '.join(r for r in rows if isinstance(r,bytes)).split()
-        if len(candidates)>32 or any(not uid.isdigit() for uid in candidates):raise ValueError(_tr('移动结果不唯一，需要核对服务器'))
-        digest=hashlib.sha256(message['raw']).digest();matches=[]
+        candidates=search_uids(rows)
+        if len(candidates)>32:raise ValueError(_tr('移动结果不唯一，需要核对服务器'))
+        digest=message['digest'];matches=[]
         for uid in candidates:
-            sizes=checked(client.uid('FETCH',uid.decode(),'(UID RFC822.SIZE)'),_tr('核对移动内容大小'))
-            size=next((int(m[1]) for r in sizes if isinstance(r,bytes) and (m:=re.search(rb'RFC822.SIZE (\d+)',r))),None)
-            if size is None or size>MAX_MESSAGE_BYTES:continue
-            data=checked(client.uid('FETCH',uid.decode(),'(UID BODY.PEEK[])'),_tr('核对移动内容'))
-            for part in data:
-                if isinstance(part,tuple) and isinstance(part[1],bytes) and re.search(rb'\bUID '+uid+rb'\b',part[0]) and hashlib.sha256(part[1]).digest()==digest:
-                    matches.append(uid.decode())
+            sizes=checked(client.uid('FETCH',uid,'(UID RFC822.SIZE)'),_tr('核对移动内容大小'))
+            size=next((int(m[1]) for r in sizes if isinstance(r,bytes) and re.search(rb'\bUID '+uid.encode()+rb'\b',r,re.I)
+                       and (m:=re.search(rb'\bRFC822\.SIZE (\d+)',r,re.I))),None)
+            if size is None:raise ValueError(_tr('移动结果不唯一，需要核对服务器'))
+            if size>MAX_MESSAGE_BYTES:continue
+            data=checked(client.uid('FETCH',uid,'(UID BODY.PEEK[])'),_tr('核对移动内容'))
+            from .sync_batches import body_literals
+            bodies = [body for found,_,body in body_literals(data) if found == uid]
+            if len(bodies)!=1:raise ValueError(_tr('移动结果不唯一，需要核对服务器'))
+            if hashlib.sha256(bodies[0]).hexdigest()==digest:matches.append(uid)
+            del bodies,data
         if len(matches)==1 and (confirmed or not exists):return {'validity':validity,'uid':matches[0]}
         if not matches and exists and not confirmed:return None
         # COPY/STORE/EXPUNGE failures can leave two copies; never delete/re-copy on a guess.

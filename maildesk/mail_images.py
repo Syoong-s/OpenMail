@@ -1,10 +1,8 @@
 """Bounded cached MIME images for inline mail rendering, without remote fetches."""
 from .i18n import text as _tr
 import base64
-from email import policy
-from email.parser import BytesParser
 from pathlib import Path
-from .mime import MAX_MESSAGE_BYTES, attachment_content
+from .mime import MAX_MESSAGE_BYTES, attachment_content, parse_mime
 
 # ==========================================
 # Function: Recognize supported raster images from bytes rather than filenames.
@@ -33,8 +31,7 @@ def image_uri(data):
 # Method: Traverse the same MIME indices as attachment metadata and bound aggregate decoded bytes.
 # ==========================================
 def message_images(raw):
-    if len(raw)>MAX_MESSAGE_BYTES:raise ValueError(_tr('邮件超过 30 MiB 上限'))
-    message=BytesParser(policy=policy.default).parsebytes(raw);images=[];total=0;excluded=set()
+    message=parse_mime(raw);images=[];total=0;excluded=set()
     for index,part in enumerate(message.walk()):
         if id(part) in excluded:continue
         if part.get_content_type()=='message/rfc822':

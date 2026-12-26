@@ -4,8 +4,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as C
 from datetime import datetime
-from email import policy
-from email.parser import BytesParser
 import hashlib
 import json
 import os
@@ -19,7 +17,7 @@ import time
 from . import __version__
 from .demo import seed
 from .desktop_profile import DesktopProfile
-from .mime import attachment_content
+from .mime import attachment_content, parse_mime
 from .service import MailService
 from .local_mail import LOCAL_ACCOUNT,LOCAL_LABEL
 from .desktop_organization import OrganizationUI
@@ -76,7 +74,6 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         self.multi,self.motion=False,True
         self.reader_fade=0
         self.known_messages=None
-        self.deadline_notified=set()
         self.rendering, self.closing = False, False
         self.queue = queue.Queue()
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix='maildesk-ui')
@@ -296,7 +293,8 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
                         self.refresh()
                 if time.monotonic() >= self.notice_until:
                     failures = [key for key,value in status['accounts'].items() if not value.get('ok')]
-                    text = status.get('worker_error') or status.get('mutation_error') or (_tr('同步失败：') + _join_ui('、',(failures)) if failures else _tr('正在同步邮件…') if status['syncing'] else _tr('最近同步 ') + datetime.fromtimestamp(status['last_sync']).strftime('%H:%M:%S') if status['last_sync'] else _tr('本地邮件核心已就绪'))
+                    text = (status.get('worker_error') or status.get('sync_error') or status.get('mutation_error')
+                            or status.get('attachment_cache_error') or (_tr('同步失败：') + _join_ui('、',(failures)) if failures else _tr('正在同步邮件…') if status['syncing'] else _tr('最近同步 ') + datetime.fromtimestamp(status['last_sync']).strftime('%H:%M:%S') if status['last_sync'] else _tr('本地邮件核心已就绪')))
                     self.g.gtk_widget_set_tooltip_text(self.widget('sync'),text.encode())
                     self.g.gtk_revealer_set_reveal_child(self.widget('toast_revealer'),0)
         except Exception as error:
@@ -753,16 +751,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         show_avatar=self.service.store.preference('avatars_mode','everywhere') in ('everywhere','reader')
         self.g.gtk_widget_set_no_show_all(self.widget('sender_avatar'),not show_avatar)
         self.g.gtk_widget_set_visible(self.widget('sender_avatar'),show_avatar)
-        tags=list(message['labels'])
-        with self.service.store.db() as db:
-            receipts=db.execute('SELECT count(*) FROM read_receipts r JOIN jobs j ON j.id=r.job WHERE j.account=? AND j.message_id=?',(message['account'],parsed['message_id'])).fetchone()[0]
-        if receipts:tags.append(_tr('◉ 已收到 {0} 份阅读回执').format(receipts))
-        if message['snoozed_until']>time.time():tags.append(_tr('稍后 ')+datetime.fromtimestamp(message['snoozed_until']).strftime('%m-%d %H:%M'))
-        if message['reminder']:tags.append(_tr('提醒 ')+datetime.fromtimestamp(message['reminder']).strftime('%m-%d %H:%M'))
-        if message['aside']:tags.append(_tr('暂存'))
-        if message['done']:tags.append(_tr('已完成'))
-        self.g.label(self.widget('message_tags'),_join_ui('  ·  ',(tags)))
-        self.g.gtk_widget_set_visible(self.widget('message_tags'),bool(tags))
+        self.render_message_tags(message)
         self.g.label(self.widget('sender'), _tr('{0} <{1}>\n发往 {2} · {3}').format(parsed['sender_name'],parsed['sender'],parsed['recipients'],datetime.fromtimestamp(parsed['timestamp']).strftime('%Y-%m-%d %H:%M')))
         # The hidden accessibility fallback needs text only; rich conversation leaves own HTML.
         self.g.text(self.widget('body'), parsed['body'] or _tr('(没有可显示的文字正文)'), view=True)
@@ -790,6 +779,22 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         if changed:self.ensure_thread_window()
         self.set_reader_state(True)
         self.apply_layout()
+
+    # ==========================================
+    # Function: Keep the open reader's labels, deadlines and receipt counts up to date.
+    # Method: Read only receipt metadata and reuse the current message on live status changes.
+    # ==========================================
+    def render_message_tags(self, message):
+        tags=list(message['labels'])
+        with self.service.store.db() as db:
+            receipts=db.execute('SELECT count(*) FROM read_receipts r JOIN jobs j ON j.id=r.job WHERE j.account=? AND j.message_id=?',(message['account'],message['message_id'])).fetchone()[0]
+        if receipts:tags.append(_tr('◉ 已收到 {0} 份阅读回执').format(receipts))
+        if message['snoozed_until']>time.time():tags.append(_tr('稍后 ')+datetime.fromtimestamp(message['snoozed_until']).strftime('%m-%d %H:%M'))
+        if message['reminder']:tags.append(_tr('提醒 ')+datetime.fromtimestamp(message['reminder']).strftime('%m-%d %H:%M'))
+        if message['aside']:tags.append(_tr('暂存'))
+        if message['done']:tags.append(_tr('已完成'))
+        self.g.label(self.widget('message_tags'),_join_ui('  ·  ',(tags)))
+        self.g.gtk_widget_set_visible(self.widget('message_tags'),bool(tags))
 
     # ==========================================
     # Function: Create one dynamic native attachment/conversation action.
@@ -974,7 +979,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         if self.current and not self.selected.startswith('job:'):
             destination = self.g.choose(self.window, _tr('导出 EML 邮件'), 'message.eml')
             if destination:
-                raw = self.service.store.get(self.selected, raw=True)['raw']
+                raw = self.service.store.raw_message(self.selected)
                 destination.write_bytes(raw)
                 self.message(_tr('邮件已导出'))
 
@@ -986,8 +991,8 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         name = Path(attachment['name'].replace('\x00','')).name or 'attachment'
         destination = self.g.choose(self.window, _tr('保存附件'), name)
         if destination:
-            raw = self.service.store.get(identity, raw=True)['raw']
-            part = list(BytesParser(policy=policy.default).parsebytes(raw).walk())[attachment['index']]
+            raw = self.service.store.raw_message(identity)
+            part = list(parse_mime(raw).walk())[attachment['index']]
             destination.write_bytes(attachment_content(part))
             self.message(_tr('附件已保存'))
 

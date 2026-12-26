@@ -26,7 +26,7 @@ def bind_storage_settings(app,form):
     g.gtk_box_pack_start(host,button,0,1,10)
     form.cache_cleanup_note=g.gtk_label_new(_tr('核对云端后，删除云端已不存在的缓存邮件；删除没有任何缓存邮件关联的非星标联系人。带星标联系人始终保留。无法核对的账号、本地邮件、草稿和下载文件保留。').encode())
     g.gtk_label_set_line_wrap(form.cache_cleanup_note,1);g.gtk_label_set_xalign(form.cache_cleanup_note,0);g.gtk_label_set_max_width_chars(form.cache_cleanup_note,72);g.gtk_box_pack_start(host,form.cache_cleanup_note,0,1,0)
-    retention_note=g.gtk_label_new(_tr('自动移入已删除邮件：各账号每 24 小时检查一次，将收件箱中超过保留天数的未置顶邮件移入该账号的已删除邮件。关闭期间到期的检查，会在重新打开后的首次成功同步时补查；未完成的清理继续分批处理。默认开启、365 天；保存开启或天数变更后，下次同步补查。关闭后停止后续自动移动，已移动的邮件可在已删除邮件中找回。').encode())
+    retention_note=g.gtk_label_new(_tr('默认开启，保留期为 365 天。每个账号每 24 小时检查一次。只有邮件日期和服务器记录的收件时间都超过保留期，且邮件未置顶时，才会移入该账号的已删除邮件。无法核实服务器时间时保留邮件。错过检查、启用或更改保留期后，在下次成功同步时分批处理。关闭后停止自动移动。服务商可能清空已删除邮件。').encode())
     g.gtk_label_set_line_wrap(retention_note,1);g.gtk_label_set_xalign(retention_note,0);g.gtk_label_set_max_width_chars(retention_note,72);g.gtk_box_pack_start(host,retention_note,0,1,8)
     g.gtk_box_reorder_child(host,retention_note,2)
     note=g.object(form.builder,'note_storage')
