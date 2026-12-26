@@ -127,7 +127,10 @@ class Handler(BaseHTTPRequestHandler):
             self.json({'error': '请求地址无效'}, 400)
             return
         path = parsed_url.path
-        assets = {'/': ('index.html', 'text/html; charset=utf-8'), '/app.js': ('app.js', 'text/javascript; charset=utf-8'), '/style.css': ('style.css', 'text/css; charset=utf-8')}
+        assets = {'/': (STATIC / 'index.html', 'text/html; charset=utf-8'),
+                  '/app.js': (STATIC / 'app.js', 'text/javascript; charset=utf-8'),
+                  '/style.css': (STATIC / 'style.css', 'text/css; charset=utf-8'),
+                  '/brand.svg': (STATIC.parent / 'desktop_assets/brand-on-dark.svg', 'image/svg+xml')}
         if not self.authorized(public=path in assets):
             return
         if path in assets:
@@ -135,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
             headers = {}
             if path == '/' and self.server.service.demo:
                 headers['Set-Cookie'] = f'telemail_session={self.server.session}; HttpOnly; SameSite=Strict; Path=/api'
-            self.respond((STATIC / file).read_bytes(), content_type, headers=headers)
+            self.respond(file.read_bytes(), content_type, headers=headers)
             return
         service = self.server.service
         try:

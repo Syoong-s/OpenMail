@@ -20,9 +20,9 @@ class AppearanceSettings:
     # ==========================================
     def __init__(self,app,form):
         self.app,self.form,self.g=app,form,app.g;self.timer=0;self.updating=False;self.closed=False
-        for key,value in preferences(app.service.store).items():form.value(key,value)
+        for key,value in preferences(app.service.store,app.system_theme).items():form.value(key,value)
         self.callback=C.CFUNCTYPE(C.c_int,C.c_void_p)(self.preview)
-        for key in KEYS:
+        for key in [*KEYS,'theme']:
             widget,kind=form.fields[key];signal='value-changed' if kind=='range' else 'notify::active' if kind=='switch' else 'changed';self.g.connect(widget,signal,lambda *unused,name=key:self.changed(name),group=form.group,count=3 if kind=='switch' else 2)
 
     # ==========================================
@@ -41,10 +41,23 @@ class AppearanceSettings:
         self.updating=True
         try:
             scheme=self.form.value('appearance_scheme')
+            if scheme not in (*PRESETS,'custom','original'):scheme='original'
             if key=='appearance_scheme' and scheme in PRESETS:
                 self.form.value('theme','light' if scheme=='paper' else 'dark')
-                for role,value in zip(ROLES,PRESETS[scheme][1]):self.form.value('color_'+role,value)
+            elif key=='theme' and scheme in PRESETS:
+                scheme='original'
+                self.form.value('appearance_scheme',scheme)
             elif key.startswith('color_') and scheme!='custom':self.form.value('appearance_scheme','custom')
+            if key in ('theme','appearance_scheme'):
+                theme=self.form.value('theme')
+                if theme=='system':theme=self.app.system_theme
+                if theme not in ('light','dark'):theme='dark'
+                if scheme!='custom':
+                    palette_name=('paper' if theme=='light' else 'codex') if scheme=='original' else scheme
+                    for role,value in zip(ROLES,PRESETS[palette_name][1]):self.form.value('color_'+role,value)
+                for index,field in enumerate(BUBBLE_KEYS):
+                    if self.form.value(field) in (BUBBLE_DEFAULTS['dark'][index],BUBBLE_DEFAULTS['light'][index]):
+                        self.form.value(field,BUBBLE_DEFAULTS[theme][index])
         finally:self.updating=False
         if self.timer:self.g.g_source_remove(self.timer)
         self.timer=self.g.g_timeout_add(180,C.cast(self.callback,C.c_void_p),None)
@@ -72,9 +85,10 @@ class AppearanceSettings:
         try:
             self.form.value('ui_font_size',DEFAULT_FONT_SIZE)
             self.form.value('appearance_scheme','original');self.form.value('appearance_contrast',110);self.form.value('attachment_open_width',700);self.form.value('attachment_auto_expand',True);self.form.value('panel_opacity',100);self.form.value('window_opacity',100)
-            for role,value in zip(ROLES,PRESETS['codex'][1]):self.form.value('color_'+role,value)
             from .desktop_preferences import resolved_theme
-            for key,value in zip(BUBBLE_KEYS,BUBBLE_DEFAULTS[resolved_theme(self.app)]):self.form.value(key,value)
+            theme=resolved_theme(self.app)
+            self.form.value('theme',self.app.service.store.preference('theme','dark'))
+            for key,value in zip(BUBBLE_KEYS,BUBBLE_DEFAULTS[theme]):self.form.value(key,value)
         finally:self.updating=False
         self.changed('appearance_scheme')
 

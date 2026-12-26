@@ -3,12 +3,12 @@
   <h1>TeleMail</h1>
   <p>A local-first desktop email client for Windows and Linux.</p>
   <p><strong>English</strong> · <a href="README-CN.md">简体中文</a></p>
-  <p><a href="https://github.com/Syoong-s/OpenMail/releases/tag/v0.57.1">Download 0.57.1</a> · <a href="#get-started">Get started</a> · <a href="docs/BUILDING.md">Build from source</a></p>
+  <p><a href="https://github.com/Syoong-s/OpenMail/releases/tag/v0.58.0">Download 0.58.0</a> · <a href="#get-started">Get started</a> · <a href="docs/BUILDING.md">Build from source</a></p>
 </div>
 
 ![TeleMail in English — focused inbox and daily mail activity](docs/screenshots/main-en.png)
 
-<p align="center"><sub>English interface · Focused inbox, daily activity and a linked mail timeline. All messages shown are synthetic.</sub></p>
+<p align="center"><sub>TeleMail 0.58.0 · Focused inbox, daily activity and the mail timeline. The demo mailbox uses synthetic messages.</sub></p>
 
 TeleMail brings multiple accounts, a focused inbox and contact conversations into one workspace. Mail operations update locally and sync quietly in the background. Your messages, credentials and attachment previews stay on your computer; the client connects directly to your email providers, with no TeleMail cloud service or telemetry uploads.
 
@@ -27,13 +27,13 @@ TeleMail brings multiple accounts, a focused inbox and contact conversations int
 
 ## Get started
 
-Download a package from [GitHub Releases](https://github.com/Syoong-s/OpenMail/releases/tag/v0.57.1).
+Download a package from [GitHub Releases](https://github.com/Syoong-s/OpenMail/releases/tag/v0.58.0).
 
 | Platform | Package | Launch |
 | --- | --- | --- |
-| **Windows 11 · x64** | `telemail-0.57.1-windows-amd64.zip` | Extract the complete archive, then open `TeleMail-Windows-amd64/TeleMail.exe`. |
-| **Debian / Ubuntu · amd64** | `telemail-desktop_0.57.1_amd64.deb` | Install with `sudo apt install ./telemail-desktop_0.57.1_amd64.deb`, then launch TeleMail from the app menu or run `telemail`. |
-| **Linux portable · x86-64** | `telemail-0.57.1-linux-amd64.tar.gz` | Extract, then run `TeleMail-Linux-amd64/TeleMail`. Use `--install-user` to register an app-menu shortcut. |
+| **Windows 11 · x64** | `telemail-0.58.0-windows-amd64.zip` | Extract the complete archive, then open `TeleMail-Windows-amd64/TeleMail.exe`. |
+| **Debian / Ubuntu · amd64** | `telemail-desktop_0.58.0_amd64.deb` | Install with `sudo apt install ./telemail-desktop_0.58.0_amd64.deb`, then launch TeleMail from the app menu or run `telemail`. |
+| **Linux portable · x86-64** | `telemail-0.58.0-linux-amd64.tar.gz` | Extract, then run `TeleMail-Linux-amd64/TeleMail`. Use `--install-user` to register an app-menu shortcut. |
 
 ### Runtime requirements
 
@@ -78,7 +78,7 @@ TeleMail --version
 
 ## Documentation
 
-[Build & test](docs/BUILDING.md) · [Developer guide](Develop.md) · [Local-first sync](docs/LOCAL_FIRST_SYNC.md) · [Mail activity](docs/MAIL_OVERVIEW.md) · [Localization](docs/LOCALIZATION.md) · [Changelog](docs/CHANGELOG.md)
+[Build & test](docs/BUILDING.md) · [UI review (Chinese)](docs/UI_REVIEW_2026-12.md) · [Developer guide](Develop.md) · [Local-first sync](docs/LOCAL_FIRST_SYNC.md) · [Mail activity](docs/MAIL_OVERVIEW.md) · [Localization](docs/LOCALIZATION.md) · [Changelog](docs/CHANGELOG.md)
 
 ## License
 

@@ -112,7 +112,7 @@ class NavigationUI(FolderNavigationUI,PinnedNavigationUI,NavigationHoverUI,Accou
     # Method: Let GtkOverlay fill the available height while updating only the horizontal inset and transition.
     # ==========================================
     def resize_navigation(self):
-        g=self.g;inset=max(40,g.gtk_widget_get_allocated_width(self.widget('rail')))+6
+        g=self.g;inset=max(52,g.gtk_widget_get_allocated_width(self.widget('rail')))+6
         for key in ('folders_menu','navigation_menu'):
             g.gtk_widget_set_margin_start(self.widget(key),inset)
             g.gtk_revealer_set_transition_duration(self.widget(key),160 if getattr(self,'motion',True) else 0)

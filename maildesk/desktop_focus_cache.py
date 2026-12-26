@@ -82,7 +82,6 @@ class FocusPreviewUI:
     # ==========================================
     def render_focus_summaries(self,sections,key,loading=False):
         g=self.g;host=self.widget('focus_summaries');widgets=getattr(self,'focus_summary_widgets',{})
-        self.focus_avatar_state=self.identity_colors.snapshot(item['account'] for section in sections for item in section['recent_senders'])
         if getattr(self,'focus_summary_widget_key',None)!=key or list(widgets)!=[s['key'] for s in sections]:
             g.disconnect('focus-summaries');g.clear(host);widgets={};self.focus_summary_widgets=widgets;self.focus_summary_widget_key=key
         self.summary_rows=widgets
@@ -90,7 +89,7 @@ class FocusPreviewUI:
             entry=widgets.get(section['key'])
             if entry is None:self.summary_row(section);entry=widgets[section['key']]
             else:
-                entry['section']=section;g.label(entry['title'],summary_title(section));self.update_summary_senders(entry,section)
+                self.update_summary_senders(entry,section)
             g.gtk_widget_set_sensitive(entry['button'],not loading)
             g.gtk_widget_show_all(entry['row'])
         g.gtk_widget_set_visible(host,bool(sections))

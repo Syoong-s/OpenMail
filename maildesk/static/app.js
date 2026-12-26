@@ -6,6 +6,7 @@ const jobLabels = {draft:'草稿',queued:'等待发送',sending:'正在发送',s
 let session, view='inbox', category='', selected='', items=[], total=0, csrf='', toastTimer, searchTimer, draftId=null, replyHeaders={}, savedAttachments=[], generation=0, requestGeneration=0, lastSync=null, lastJobs='';
 let accessKey='';
 let composePending=false;
+let selectedJob='';
 
 // ==========================================
 // Function: Authorize requests only to this listener.
@@ -63,6 +64,11 @@ function el(tag, className='', text='') {
 // Method: Replace the current toast and reset its dismissal timer.
 // ==========================================
 function toast(message) {
+  if ($('#composer').open) {
+    $('#compose-note').classList.add('error');
+    $('#compose-note').textContent=message;
+    return;
+  }
   $('#toast').textContent=message; $('#toast').hidden=false; clearTimeout(toastTimer);
   toastTimer=setTimeout(()=>{$('#toast').hidden=true;},6500);
 }
@@ -85,12 +91,41 @@ function dateText(timestamp, full=false) {
 
 // ==========================================
 // Function: Clear a stale reader when switching mail views.
-// Method: Build the empty state from inert DOM elements.
+// Method: Reset both mail and outbox selection before returning a narrow window to the list.
 // ==========================================
 function emptyReader() {
-  selected=''; generation++;
-  const empty=el('div','reader-empty'); empty.append(el('div','empty-symbol','✧'),el('h2','','给阅读留一点空间'),el('p','','选择一封邮件，开始处理今天的信息。'));
-  $('#reader').replaceChildren(empty);
+  selected=''; selectedJob=''; generation++;
+  $('.main').classList.remove('reading');
+  $('#reader').replaceChildren($('#empty-reader').content.cloneNode(true));
+  const card=$('.message-card.selected');
+  if (card) {
+    card.classList.remove('selected');
+    card.removeAttribute('aria-current');
+  }
+}
+
+// ==========================================
+// Function: Open the same reader for mail and locally saved outgoing messages.
+// Method: Keep the list in place on desktop and move focus with the single pane on narrow screens.
+// ==========================================
+function showReader() {
+  $('.main').classList.add('reading');
+  $('#reader').scrollTop=0;
+  if (matchMedia('(max-width: 719px)').matches) $('#reader-back').focus();
+}
+
+// ==========================================
+// Function: Offer one-off classification and sender-wide changes without a browser confirmation prompt.
+// Method: Resolve a fresh native dialog result and treat closing the dialog as cancellation.
+// ==========================================
+function classificationChoice() {
+  const dialog=$('#learn-dialog');
+  $('#toast').hidden=true;
+  dialog.returnValue='cancel';
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue),{once:true});
+    dialog.showModal();
+  });
 }
 
 // ==========================================
@@ -98,19 +133,24 @@ function emptyReader() {
 // Method: Preserve server identifiers in closures and show only inert previews.
 // ==========================================
 function renderList() {
-  const list=$('#message-list'); list.replaceChildren();
+  const list=$('#message-list');
+  const previous=list.scrollTop;
+  const cards=document.createDocumentFragment();
   for(const message of items) {
     const card=el('button','message-card'+(message.seen?'':' unread')+(selected===message.id?' selected':''));
+    if(selected===message.id)card.setAttribute('aria-current','true');
     card.dataset.category=message.category;
     const top=el('div','card-top');
     top.append(el('span','sender-avatar',(message.sender || '?').slice(0,1).toUpperCase()),el('span','sender-name',message.sender || '(未知发件人)'),el('time','card-time',dateText(message.timestamp)));
     const meta=el('div','card-meta'); meta.append(el('span','category-tag',categories[message.category]));
-    if(message.priority)meta.append(el('span','','☆ 优先'));
-    if(message.pinned)meta.append(el('span','','⌑ 置顶'));
+    if(message.priority)meta.append(el('span','','优先'));
+    if(message.pinned)meta.append(el('span','','置顶'));
     card.append(top,el('div','card-subject',message.subject || '(无主题)'),el('div','card-preview',message.preview || '(无正文)'),meta);
-    card.addEventListener('click',action(()=>openMessage(message.id))); list.append(card);
+    card.addEventListener('click',action(()=>openMessage(message.id))); cards.append(card);
   }
-  if(!items.length)list.append(el('div','empty-list','这里暂时没有邮件。'));
+  if(!items.length)cards.append(el('div','empty-list','这里暂时没有邮件。'));
+  list.replaceChildren(cards);
+  list.scrollTop=previous;
   $('#result-count').textContent=total+' 封邮件'; $('#footer-count').textContent='已显示 '+items.length+' / '+total+' 封';
   $('#load-more').hidden=items.length>=total;
   if(view==='inbox' && !category && !$('#search').value && !$('#account-filter').value)$('#inbox-count').textContent=total;
@@ -145,31 +185,49 @@ function tool(text, callback, active=false) {
 async function openMessage(id) {
   const sequence=++generation; const data=await api('/api/message?id='+encodeURIComponent(id));
   if(sequence!==generation)return;
-  selected=id; renderList();
+  selected=id; selectedJob='';
+  for (const [i,card] of $('#message-list').querySelectorAll('.message-card').entries()) {
+    const current=items[i]?.id===id;
+    card.classList.toggle('selected',current);
+    if(current)card.setAttribute('aria-current','true');
+    else card.removeAttribute('aria-current');
+  }
   const m=data.message, p=m.parsed, reader=$('#reader'); reader.replaceChildren();
   const toolbar=el('div','reader-tools'), group=el('div','reader-tools-group');
   // ==========================================
   // Function: Apply a selected message change from the reader toolbar.
   // Method: Wait for the mutation before refreshing all affected views.
   // ==========================================
-  const change=async changes=>{await api('/api/update',{id,changes});await loadMessages();await openMessage(id);};
-  group.append(tool(m.seen?'标为未读':'标为已读',()=>change({seen:!m.seen})),tool(m.pinned?'⌑ 已置顶':'⌑ 置顶',()=>change({pinned:!m.pinned}),m.pinned),tool(m.priority?'☆ 已优先':'☆ 优先',()=>change({priority:!m.priority}),m.priority),tool(m.archived?'移回收件箱':'本地归档',async()=>{await change({archived:!m.archived});toast(m.archived?'已移回本地收件箱':'已在本机归档');}));
-  toolbar.append(group,downloadLink('note','导出 ↗','/api/export?id='+encodeURIComponent(id),'message.eml'));
+  const change=async changes=>{
+    await api('/api/update',{id,changes});
+    await loadMessages();
+    if(sequence===generation)await openMessage(id);
+  };
+  group.append(tool(m.seen?'标为未读':'标为已读',()=>change({seen:!m.seen})),tool(m.pinned?'已置顶':'置顶',()=>change({pinned:!m.pinned}),m.pinned),tool(m.priority?'已优先':'优先',()=>change({priority:!m.priority}),m.priority),tool(m.archived?'移回收件箱':'本地归档',async()=>{await change({archived:!m.archived});toast(m.archived?'已移回本地收件箱':'已在本机归档');}));
+  toolbar.append(group,downloadLink('note','导出 EML','/api/export?id='+encodeURIComponent(id),'message.eml'));
   const sender=el('div','reader-sender'), info=el('div','sender-block');
   info.append(el('strong','',p.sender_name || p.sender),el('small','',p.sender+' → '+p.recipients));
   sender.append(el('span','sender-avatar',(p.sender_name || p.sender || '?').slice(0,1).toUpperCase()),info,el('time','',dateText(p.timestamp,true)));
   const classification=el('div','classification'), select=el('select');select.setAttribute('aria-label','修改邮件分类');
   for(const [key,name] of Object.entries(categories)){const option=el('option','',name);option.value=key;select.append(option);}select.value=m.category;
   select.addEventListener('change',action(async()=>{
-    const learn=confirm('是否记住此发件人的分类？\n“确定”：同账户中未来邮件和未单独纠正的旧邮件沿用此分类。\n“取消”：只修改这一封。');
-    await change({category:select.value,learn_sender:learn});toast('分类已更新');
+    const choice=await classificationChoice();
+    if(!['once','learn'].includes(choice) || sequence!==generation){select.value=m.category;return;}
+    try {
+      await change({category:select.value,learn_sender:choice==='learn'});
+      toast('分类已更新');
+    } catch(error) {
+      select.value=m.category;
+      throw error;
+    }
   }));
   classification.append(el('span','','邮件分类'),select,el('span','',m.reason));
   const body=el('div','mail-body',p.body || '(这封邮件没有可显示的文字正文)');
   reader.append(toolbar,el('h2','reader-title',m.subject),sender,classification,body);
   if(p.attachments.length){const attachments=el('div','attachment-list');for(const a of p.attachments){const label='↓ '+a.name+' · '+Math.ceil(a.size/1024)+' KB';attachments.append(downloadLink('attachment-link',label,'/api/attachment?'+new URLSearchParams({id,index:a.index}),a.name));}reader.append(attachments);}
-  const reply=el('div','reply-box');reply.append(el('span','','让对话继续，写下你的回应。'),tool('回复这封邮件 ↗',()=>openComposer({account:m.account,to:p.sender,subject:/^re:/i.test(m.subject)?m.subject:'Re: '+m.subject,in_reply_to:p.message_id,references:[...p.references,p.message_id].join(' ')})));reader.append(reply);
+  const reply=el('div','reply-box');reply.append(tool('回复邮件',()=>openComposer({account:m.account,to:p.sender,subject:/^re:/i.test(m.subject)?m.subject:'Re: '+m.subject,in_reply_to:p.message_id,references:[...p.references,p.message_id].join(' ')})));reader.append(reply);
   if(data.thread.length>1){const threads=el('div','thread-list','同一会话 · '+data.thread.length+' 封');for(const item of data.thread){const link=tool(item.sender+' · '+item.subject,()=>openMessage(item.id));link.className='thread-item';threads.append(link);}reader.append(threads);}
+  showReader();
 }
 
 // ==========================================
@@ -182,7 +240,10 @@ async function loadJobs() {
   const rows=jobs.filter(j=>(!account||j.account===account)&&(!search||((j.draft.subject||'')+' '+(j.draft.to||'')+' '+(j.draft.body||'')).toLowerCase().includes(search)));
   const list=$('#message-list');list.replaceChildren();$('#result-count').textContent=rows.length+' 项';$('#footer-count').textContent='草稿和发件任务保存在本机';$('#load-more').hidden=true;
   for(const job of rows){
-    const card=el('button','message-card');card.append(el('div','job-state',jobLabels[job.state]),el('div','card-subject',job.draft.subject || '(无主题)'),el('div','card-preview',job.draft.to || '(尚无收件人)'));
+    const card=el('button','message-card job-card');
+    card.dataset.job=job.id;
+    if(selectedJob===job.id){card.classList.add('selected');card.setAttribute('aria-current','true');}
+    card.append(el('div','job-state',jobLabels[job.state]),el('div','card-subject',job.draft.subject || '(无主题)'),el('div','card-preview',job.draft.to || '(尚无收件人)'));
     card.addEventListener('click',action(()=>openJob(job.id)));list.append(card);
   }
   if(!rows.length)list.append(el('div','empty-list','没有草稿或发件任务。'));
@@ -193,17 +254,33 @@ async function loadJobs() {
 // Method: Keep large base64 payloads out of list/status polling responses.
 // ==========================================
 async function openJob(identity) {
+  const sequence=++generation;
   const job=await api('/api/job?id='+encodeURIComponent(identity));
-      generation++; selected='';const reader=$('#reader');reader.replaceChildren(el('h2','reader-title',job.draft.subject || '(无主题)'),el('p','job-state',jobLabels[job.state]));
-      if(job.state==='queued')reader.append(el('p','note','计划发送：'+dateText(job.due,true)));
-      if(job.error)reader.append(el('p','job-error',job.error));if(job.copy_status)reader.append(el('p','note',job.copy_status));
-      reader.append(el('p','note','发往：'+job.draft.to),el('div','job-content',job.draft.body));
-      const buttons=el('div','job-actions');
-      if(job.state==='draft')buttons.append(tool('编辑草稿',()=>openComposer({...job.draft,account:job.account,id:job.id})));
-      if(job.state==='queued')buttons.append(tool('取消排队并恢复草稿',async()=>{await api('/api/cancel',{id:job.id});await loadJobs();emptyReader();toast('已取消排队，邮件恢复为草稿');}));
-      if(job.state==='failed')buttons.append(tool('另建草稿并检查后重发',()=>openComposer({...job.draft,account:job.account})));
-      reader.append(buttons);
-
+  if(sequence!==generation || view!=='drafts')return;
+  selected=''; selectedJob=identity;
+  for(const card of document.querySelectorAll('.job-card')) {
+    const current=card.dataset.job===identity;
+    card.classList.toggle('selected',current);
+    if(current)card.setAttribute('aria-current','true');
+    else card.removeAttribute('aria-current');
+  }
+  const reader=$('#reader');
+  reader.replaceChildren(el('h2','reader-title',job.draft.subject || '(无主题)'),el('p','job-state',jobLabels[job.state]));
+  if(job.state==='queued')reader.append(el('p','note','计划发送：'+dateText(job.due,true)));
+  if(job.error)reader.append(el('p','job-error',job.error));
+  if(job.copy_status)reader.append(el('p','note',job.copy_status));
+  reader.append(el('p','note','发往：'+job.draft.to),el('div','job-content',job.draft.body));
+  const buttons=el('div','job-actions');
+  if(job.state==='draft')buttons.append(tool('编辑草稿',()=>openComposer({...job.draft,account:job.account,id:job.id})));
+  if(job.state==='queued')buttons.append(tool('取消排队并恢复草稿',async()=>{
+    await api('/api/cancel',{id:job.id});
+    if(view==='drafts')await loadJobs();
+    if(sequence===generation)emptyReader();
+    toast('已取消排队，邮件恢复为草稿');
+  }));
+  if(job.state==='failed')buttons.append(tool('另建草稿并检查后重发',()=>openComposer({...job.draft,account:job.account})));
+  reader.append(buttons);
+  showReader();
 }
 
 // ==========================================
@@ -212,6 +289,10 @@ async function openJob(identity) {
 // ==========================================
 function openComposer(draft={}) {
   if(composePending)return;
+  $('#mailboxes').close();
+  $('#toast').hidden=true;
+  $('#compose-note').classList.remove('error');
+  $('#composer-title').textContent=draft.id?'编辑草稿':draft.in_reply_to?'回复邮件':'写邮件';
   $('#compose-form').reset();draftId=draft.id || crypto.randomUUID().replaceAll('-','');replyHeaders={in_reply_to:draft.in_reply_to||'',references:draft.references||''};savedAttachments=draft.attachments||[];
   $('#compose-account').value=draft.account || $('#account-filter').value || session.accounts[0]?.id || '';
   for(const key of ['to','cc','bcc','subject','body'])$('#compose-'+key).value=draft[key]||'';
@@ -250,6 +331,7 @@ async function submitCompose(send) {
   const enabled=Array.from($('#compose-form').elements).filter(control=>!control.disabled);
   composePending=true;
   for(const control of enabled)control.disabled=true;
+  $('#compose-note').classList.remove('error');
   $('#compose-note').textContent=send?'正在准备发送…':'正在保存草稿…';
   try {
     for(const file of files)payload.attachments.push(await encodedFile(file));
@@ -275,10 +357,92 @@ async function pollStatus() {
     const status=await api('/api/status'); const failures=Object.entries(status.accounts).filter(([,v])=>!v.ok);
     const error=status.worker_error || status.sync_error || status.attachment_cache_error;
     $('#sync-status').classList.toggle('error',failures.length>0 || !!error);
-    $('#sync-status').textContent=error?error:status.syncing?'正在同步邮件…':failures.length?'同步失败：'+failures.map(([id])=>id).join('、')+' · 检查账户配置':status.last_sync?'最近同步 '+dateText(status.last_sync):'等待首次同步';
+    $('#sync-status').textContent=error?error:status.syncing?'正在同步邮件…':failures.length?'同步失败：'+failures.map(([id])=>id).join('、')+' · 检查账户配置':session.demo?'演示模式 · 外发已关闭':status.last_sync?'最近同步 '+dateText(status.last_sync):'等待首次同步';
     if(lastSync!==status.last_sync){lastSync=status.last_sync;await loadMessages();}
     if(view==='drafts'){const jobs=await api('/api/jobs');if(JSON.stringify(jobs)!==lastJobs)await loadJobs();}
-  }catch(error){$('#sync-status').textContent='本地服务已断开，正在等待重连';}
+  }catch(error){$('#sync-status').classList.add('error');$('#sync-status').textContent='本地服务已断开，正在等待重连';}
+}
+
+// ==========================================
+// Function: Keep one keyboard-accessible mailbox sidebar across window sizes.
+// Method: Move the same controls into a native modal on smaller screens so focus and selection persist.
+// ==========================================
+function bindWorkspace() {
+  const compact=matchMedia('(max-width: 1039px)');
+  const sidebar=$('.sidebar'), drawer=$('#mailboxes');
+  // ==========================================
+  // Function: Update the active sidebar host when the viewport crosses the breakpoint.
+  // Method: Close the drawer before returning its children to the main window.
+  // ==========================================
+  function positionSidebar() {
+    if(compact.matches)drawer.append(sidebar);
+    else {drawer.close();$('.app').insertBefore(sidebar,$('.main'));}
+  }
+  compact.addEventListener('change',positionSidebar);
+  positionSidebar();
+  $('#show-mailboxes').addEventListener('click',()=>{$('#toast').hidden=true;drawer.showModal();});
+  $('#hide-mailboxes').addEventListener('click',()=>drawer.close());
+  drawer.addEventListener('click',event=>{if(event.target===drawer)drawer.close();});
+  $('#new-mail-compact').addEventListener('click',()=>openComposer());
+  $('#help').addEventListener('click',()=>{drawer.close();$('#toast').hidden=true;$('#help-dialog').showModal();});
+  $('#close-help').addEventListener('click',()=>$('#help-dialog').close());
+  $('#reader-back').addEventListener('click',()=>{
+    const current=$('.message-card.selected');
+    emptyReader();
+    (current || $('.message-card') || $('#search')).focus({preventScroll:true});
+  });
+  $('#navigation').addEventListener('click',action(async event=>{
+    const button=event.target.closest('[data-view]');
+    if(!button)return;
+    drawer.close();
+    view=button.dataset.view;
+    emptyReader();
+    $('#message-list').scrollTop=0;
+    $('#view-title').textContent=labels[view];
+    $('#category-tabs').hidden=view==='drafts';
+    const previous=$('#navigation .active');
+    previous?.classList.remove('active');
+    previous?.removeAttribute('aria-current');
+    button.classList.add('active');
+    button.setAttribute('aria-current','page');
+    await loadMessages();
+  }));
+  const tablist=$('#category-tabs [role="tablist"]');
+  const tabs=Array.from(tablist.querySelectorAll('[role="tab"]'));
+  tablist.addEventListener('keydown',event=>{
+    const index=tabs.indexOf(event.target);
+    const target={ArrowRight:(index+1)%tabs.length,ArrowLeft:(index+tabs.length-1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
+    if(!Number.isInteger(target))return;
+    event.preventDefault();
+    tabs[target].focus();
+    tabs[target].click();
+  });
+  tablist.addEventListener('click',action(async event=>{
+    const button=event.target.closest('[data-category]');
+    if(!button)return;
+    category=button.dataset.category;
+    for(const tab of tabs){
+      tab.classList.toggle('selected',tab===button);
+      tab.setAttribute('aria-selected',String(tab===button));
+      tab.tabIndex=tab===button?0:-1;
+    }
+    emptyReader();
+    $('#message-list').scrollTop=0;
+    await loadMessages();
+  }));
+  $('#search').addEventListener('input',()=>{
+    clearTimeout(searchTimer);
+    emptyReader();
+    requestGeneration++;
+    $('#message-list').scrollTop=0;
+    searchTimer=setTimeout(action(()=>loadMessages()),220);
+  });
+  $('#account-filter').addEventListener('change',action(async()=>{
+    drawer.close();
+    emptyReader();
+    $('#message-list').scrollTop=0;
+    await loadMessages();
+  }));
 }
 
 // ==========================================
@@ -286,6 +450,7 @@ async function pollStatus() {
 // Method: Remove the launch fragment and retain a validated grant only for this tab.
 // ==========================================
 async function init() {
+  emptyReader();
   const grant=/^#session=([A-Za-z0-9_-]{43})$/.exec(location.hash);
   if (grant) {
     accessKey=grant[1];
@@ -303,10 +468,7 @@ async function init() {
     for(const target of ['#account-filter','#compose-account']){const option=el('option','',account.email);option.value=account.id;$(target).append(option);}
     $('#accounts').append(el('div','account-chip',account.email));
   }
-  $('#navigation').addEventListener('click',action(async event=>{const button=event.target.closest('[data-view]');if(!button)return;view=button.dataset.view;requestGeneration++;emptyReader();$('#view-title').textContent=labels[view];$('#breadcrumb').textContent=labels[view];$('#category-tabs').hidden=view==='drafts';$('#navigation .active')?.classList.remove('active');button.classList.add('active');await loadMessages();}));
-  $('#category-tabs').addEventListener('click',action(async event=>{const button=event.target.closest('[data-category]');if(!button)return;category=button.dataset.category;for(const tab of document.querySelectorAll('[data-category][role="tab"]')){tab.classList.toggle('selected',tab===button);tab.setAttribute('aria-selected',String(tab===button));}emptyReader();await loadMessages();}));
-  $('#search').addEventListener('input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(action(()=>loadMessages()),220);});
-  $('#account-filter').addEventListener('change',action(async()=>{emptyReader();await loadMessages();}));
+  bindWorkspace();
   $('#load-more').addEventListener('click',action(()=>loadMessages(true)));
   $('#new-mail').addEventListener('click',()=>openComposer());$('#close-composer').addEventListener('click',()=>$('#composer').close());
   $('#composer').addEventListener('cancel',event=>{if(composePending)event.preventDefault();});
@@ -319,7 +481,6 @@ async function init() {
   $('#compose-files').addEventListener('change',()=>{$('#attachment-names').textContent=[...savedAttachments.map(a=>a.name),...Array.from($('#compose-files').files).map(f=>f.name)].join('、');});
   $('#sync').addEventListener('click',action(async()=>{await api('/api/sync',{});toast(session.demo?'演示邮箱已就绪':'已请求同步');await pollStatus();}));
   $('#reclassify').addEventListener('click',action(async()=>{const result=await api('/api/reclassify',{});await loadMessages();if(selected)await openMessage(selected);toast('已重新归类 '+result.updated+' 封邮件');}));
-  $('#help').addEventListener('click',()=>$('#help-dialog').showModal());$('#close-help').addEventListener('click',()=>$('#help-dialog').close());
   $('#import').addEventListener('click',()=>$('#eml-file').click());$('#eml-file').addEventListener('change',action(async()=>{const file=$('#eml-file').files[0];if(!file)return;if(file.size>30*1024*1024)throw new Error('邮件超过 30 MiB');const encoded=await encodedFile(file);await api('/api/import',{account:$('#account-filter').value||session.accounts[0]?.id,base64:encoded.base64});await loadMessages();$('#eml-file').value='';toast('邮件已导入本地邮箱');}));
   document.addEventListener('keydown',event=>{if(event.ctrlKey||event.metaKey||event.altKey||/INPUT|TEXTAREA|SELECT/.test(event.target.tagName)||$('dialog[open]'))return;if(event.key.toLowerCase()==='n'){event.preventDefault();openComposer();}if(event.key==='/'){event.preventDefault();$('#search').focus();}});
   await loadMessages();await pollStatus();setInterval(pollStatus,4000);

@@ -1,11 +1,55 @@
-/* TeleMail's own local PDF.js viewer surface; upstream viewer styles remain separate. */
-:root { color-scheme: light dark; --viewer-container-height: 100vh; }
-html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; font: 14px sans-serif; background: #393b40; }
+/* Only TeleMail's viewer chrome changes with the palette. PDF.js owns the pages. */
+:root {
+  --viewer-container-height: 100vh;
+  --mail-canvas: #17181a;
+  --mail-surface: #28292e;
+  --mail-border: #35363c;
+  --mail-text: #eeeff3;
+  --mail-accent: #aab4ff;
+  --mail-ink: #121319;
+  --mail-error: #ff939c;
+}
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font: 14px/1.55 "Segoe UI", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  background: var(--mail-canvas);
+  color: var(--mail-text);
+}
 #viewport { position: absolute; inset: 0; overflow: auto; outline: none; }
-.pdfViewer { padding-block: 8px; }
-.pdfViewer .page { margin: 0 auto 8px; border: 0; box-shadow: 0 1px 5px #0008; }
-#status { position: absolute; inset: 0; display: grid; place-content: center; margin: 0; color: #eee; pointer-events: none; }
-#status[hidden], #passwordForm[hidden] { display: none; }
-#passwordForm { position: absolute; inset: 0; z-index: 3; display: flex; flex-wrap: wrap; justify-content: center; align-content: center; gap: 12px; background: #26282bf5; color: white; padding: 20px; }
-input, button { font: inherit; padding: 8px; }
-#passwordError { flex-basis: 100%; text-align: center; }
+.pdfViewer { padding-block: 10px; }
+.pdfViewer .page { margin: 0 auto 10px; border: 0; box-shadow: 0 1px 5px #0004; }
+#status, #passwordForm { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 16px; }
+#status { text-align: center; pointer-events: none; }
+#status[hidden], #passwordForm[hidden], #passwordError:empty { display: none; }
+#passwordForm { z-index: 3; overflow: auto; background: var(--mail-canvas); }
+.password-panel {
+  box-sizing: border-box;
+  width: min(100%, 356px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: 22px;
+  border-radius: 13px;
+  border: 1px solid var(--mail-border);
+  background: var(--mail-surface);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 14%);
+}
+#passwordLabel { font-size: 16px; font-weight: 600; }
+#password, .password-panel button { box-sizing: border-box; border-radius: 7px; font: inherit; padding: 8px 12px; }
+#password { width: 100%; background: var(--mail-canvas); color: var(--mail-text); border: 1px solid var(--mail-border); }
+#password:focus { outline: 1px solid var(--mail-accent); border-color: var(--mail-accent); }
+.password-panel button {
+  justify-self: end;
+  min-width: min(100%, 84px);
+  color: var(--mail-ink);
+  background: var(--mail-accent);
+  border: 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+.password-panel button:hover { filter: brightness(1.07); }
+.password-panel button:focus-visible { outline: 2px solid var(--mail-accent); outline-offset: 3px; }
+#passwordError { color: var(--mail-error); font-size: 13px; }

@@ -53,6 +53,30 @@ class ActivityScenario(Scenario):
         return bool(has(g.gtk_widget_get_style_context(entry['button']),b'mail-menu-selected'))
 
     # ==========================================
+    # Function: Check that one timeline action preserves every unaffected image and reflects the new flag.
+    # Method: Inspect live GTK image identities, the active button class and the subject's unread styling.
+    # ==========================================
+    def timeline_images(self,changed=None):
+        from maildesk.desktop_general import bind,I,P,S
+        app,g=self.app,self.app.g
+        image=bind(app,'gtk','gtk_button_get_image',P,P)
+        has=bind(app,'gtk','gtk_style_context_has_class',I,P,S)
+        icons={(identity,key):image(row[key]) for identity,row in app.activity.rows.items()
+               for key in ('done','seen','trash')}
+        assert icons and all(icons.values())
+        if changed:
+            assert icons.keys()==self.icons.keys()
+            replaced={key for key,pointer in icons.items() if self.icons[key]!=pointer}
+            assert replaced<={(self.target,changed)},replaced
+            row=app.activity.rows[self.target]
+            active=has(g.gtk_widget_get_style_context(row[changed]),b'state-enabled')
+            unread=has(g.gtk_widget_get_style_context(row['subject']),b'activity-unread')
+            assert bool(active)==bool(row['item'][changed])
+            assert bool(unread)!=bool(row['item']['seen'])
+            self.metrics[changed+'_images_replaced']=len(replaced)
+        self.icons=icons
+
+    # ==========================================
     # Function: Run dashboard actions, day navigation, menu toggles and dark/light visual captures.
     # Method: Retain widget IDs across local actions and wait for explicit completion states, never arbitrary network timing.
     # ==========================================
@@ -90,17 +114,21 @@ class ActivityScenario(Scenario):
                 self.checks.append('date-only-header-and-no-idle-activity-poll')
                 self.snapshot('overview-dark.png');self.checks.append('idle-reader-shows-painted-calendar-and-real-daily-counts')
                 self.target=self.ids[0];entry=activity.rows[self.target];self.row_handle=entry['root'];self.old_seen=entry['item']['seen']
+                self.timeline_images()
                 self.action_started=time.perf_counter();g.gtk_button_clicked(entry['seen']);self.step=3
             elif self.step==3:
                 if not self.ready() or activity.rows[self.target]['item']['seen']==self.old_seen:return 1
                 assert activity.rows[self.target]['root']==self.row_handle
                 self.metrics['overview_read_action_seconds']=time.perf_counter()-self.action_started
                 assert not app.selected,'Overview action changed reader selection'
+                self.timeline_images('seen')
                 g.gtk_button_clicked(activity.rows[self.target]['done']);self.step=4
             elif self.step==4:
                 if not self.ready() or not activity.rows[self.target]['item']['done']:return 1
                 assert store.state(self.target)['folder']=='Archive'
                 assert activity.rows[self.target]['root']==self.row_handle
+                self.timeline_images('done')
+                self.checks.append('timeline-actions-update-only-the-affected-icon-and-unread-style')
                 g.gtk_button_clicked(activity.rows[self.target]['trash']);self.step=5
             elif self.step==5:
                 if not self.ready() or self.target in activity.rows:return 1

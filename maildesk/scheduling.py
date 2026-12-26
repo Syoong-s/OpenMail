@@ -1,6 +1,5 @@
 """Local send-later date presets, validation and native calendar selection."""
 from .i18n import text as _tr
-import ctypes as C
 from datetime import datetime,timedelta
 import time
 
@@ -35,8 +34,11 @@ def preset_time(key, store, now=None):
 # ==========================================
 def schedule_timestamp(value, now=None):
     now=time.time() if now is None else now
-    selected=datetime.fromisoformat(value.strip()) if isinstance(value,str) else value
-    stamp=selected.timestamp()
+    try:
+        selected=datetime.fromisoformat(value.strip()) if isinstance(value,str) else value
+        stamp=selected.timestamp()
+    except (ValueError,OverflowError,OSError) as error:
+        raise ValueError(_tr('请填写有效的日期和时间，格式为 YYYY-MM-DD HH:MM。')) from error
     if selected.tzinfo is None and datetime.fromtimestamp(stamp).replace(microsecond=0)!=selected.replace(microsecond=0):
         raise ValueError(_tr('这个本地时间不存在，请重新选择'))
     if stamp<=now:raise ValueError(_tr('请选择未来的发送时间'))
@@ -51,37 +53,62 @@ def choose_schedule(app, title=_tr('稍后发送'), current='', clear=True):
     from .desktop_forms import Form
     g=app.g;enabled=app.service.store.preference('schedule_enabled',[key for key,_ in PRESETS])
     options=[(key,label) for key,label in PRESETS if key in enabled]+[('custom',_tr('自定日期和时间'))]
+    from .schedule_calendar import ScheduleCalendar
+    initial=preset_time('tomorrow',app.service.store)
+    invalid=False
+    if current:
+        try:initial=datetime.fromisoformat(current)
+        except ValueError:invalid=True
     form=Form(app,title,[('preset',_tr('快捷时间'),'combo',options),('when',_tr('日期和时间'),'text',[])],580)
-    calendar=g.gtk_calendar_new();g.gtk_box_pack_start(g.gtk_dialog_get_content_area(form.window),calendar,0,1,6)
-    form.calendar=calendar;form.value('when',current or preset_time('tomorrow',app.service.store).isoformat(timespec='minutes'))
-    updating=[False]
+    updating=False
+
     # ==========================================
-    # Function: Apply a time preset while keeping the displayed date and time explicit.
-    # Method: Convert the stored local preference to an ISO field consumed by validation.
+    # Function: Keep presets, typed local time and the calendar on one date.
+    # Method: Guard programmatic updates and allow incomplete text until confirmation.
+    # ==========================================
+    def set_time(value):
+        nonlocal updating
+        updating=True
+        try:
+            form.value('when',value.isoformat(sep=' ',timespec='minutes'))
+            form.calendar.display(value.date())
+        finally:updating=False
+
+    # ==========================================
+    # Function: Apply the selected quick time to the date and clock controls.
+    # Method: Keep a manually chosen time untouched when switching to Custom.
     # ==========================================
     def selected(*unused):
         key=form.value('preset')
-        if key and key!='custom':
-            value=preset_time(key,app.service.store);updating[0]=True
-            form.value('when',value.isoformat(timespec='minutes'))
-            g.gtk_calendar_select_month(calendar,value.month-1,value.year);g.gtk_calendar_select_day(calendar,value.day)
-            updating[0]=False
+        if key and key!='custom':set_time(preset_time(key,app.service.store))
+
     # ==========================================
-    # Function: Combine a calendar day with the user's currently chosen local clock time.
-    # Method: Read GtkCalendar's zero-based month through its public C API.
+    # Function: Combine the chosen date with the editor's local clock.
+    # Method: Preserve the entered hour and minute, including after a quick preset.
     # ==========================================
-    def day_selected(*unused):
-        if updating[0]:return
-        year,month,day=C.c_uint(),C.c_uint(),C.c_uint()
-        g.gtk_calendar_get_date(calendar,C.byref(year),C.byref(month),C.byref(day))
-        try:clock=datetime.fromisoformat(form.value('when')).time()
+    def day_selected(day):
+        try:clock=datetime.fromisoformat(form.value('when')).timetz()
         except ValueError:clock=datetime.strptime(app.service.store.preference('schedule_morning','09:00'),'%H:%M').time()
-        value=datetime(year.value,month.value+1,day.value,clock.hour,clock.minute)
-        form.value('preset','custom');form.value('when',value.isoformat(timespec='minutes'))
-    value=datetime.fromisoformat(form.value('when'))
-    g.gtk_calendar_select_month(calendar,value.month-1,value.year);g.gtk_calendar_select_day(calendar,value.day)
+        form.value('preset','custom')
+        set_time(datetime.combine(day,clock))
+
+    # ==========================================
+    # Function: Mirror valid manual edits while leaving partial input available for correction.
+    # Method: Change only the preset and grid without rewriting the user's entry on every keystroke.
+    # ==========================================
+    def typed(*unused):
+        if updating:return
+        form.value('preset','custom')
+        try:value=datetime.fromisoformat(form.value('when'))
+        except ValueError:return
+        form.calendar.display(value.date())
+
+    form.calendar=ScheduleCalendar(form,initial.date(),day_selected)
+    g.gtk_box_pack_start(form.content,form.calendar.widget,0,1,0)
+    if invalid:form.value('when',current)
+    else:set_time(initial)
     g.connect(form.fields['preset'][0],'changed',selected,group=form.group)
-    g.connect(calendar,'day-selected',day_selected,group=form.group)
+    g.connect(form.fields['when'][0],'changed',typed,group=form.group)
     form.value('preset','custom' if current or 'tomorrow' not in enabled else 'tomorrow')
     form.button(_tr('取消'),-6)
     if clear:form.button(_tr('清除计划'),2)

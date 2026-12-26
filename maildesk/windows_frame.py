@@ -17,13 +17,25 @@ def _native_api():
     return handle,attribute,contrast
 
 # ==========================================
+# Function: Convert the current GTK appearance to Windows border, caption and foreground colors.
+# Method: Reuse the validated desktop RGB palette and pack COLORREF values with red in the low byte.
+# ==========================================
+def frame_colors(colors):
+    from .semantic_style import chrome
+    return tuple(int.from_bytes(bytes.fromhex(value[1:]),'little')
+                 for value in (colors['border'],chrome(colors),colors['text']))
+
+
+# ==========================================
 # Function: Match a native window's caption, border and text to its current TeleMail theme.
 # Method: Apply DWM attributes20/33/34/35/36 only to this HWND and respect system high-contrast colors.
 # ==========================================
 def apply_window_frame(app,window):
     if sys.platform!='win32' or not window:return
     from .desktop_preferences import resolved_theme
-    dark=resolved_theme(app)=='dark' if app.service else True
+    theme=getattr(app,'applied_theme',None) or (resolved_theme(app) if app.service else 'dark')
+    palette=getattr(app,'reader_palette',None)
+    dark=sum(bytes.fromhex(palette['canvas'][1:]))<384 if palette else theme=='dark'
     g=app.g;context=g.gtk_widget_get_style_context(window)
     g.gtk_style_context_remove_class(context,b'light' if dark else b'dark')
     g.gtk_style_context_add_class(context,b'dark' if dark else b'light')
@@ -42,8 +54,7 @@ def apply_window_frame(app,window):
         high=bool(contrast(0x42,accessibility.size,C.byref(accessibility),0) and accessibility.flags&1)
         corners=C.c_int(2);attribute(hwnd,33,C.byref(corners),C.sizeof(corners))
         enabled=C.c_int(int(dark and not high));attribute(hwnd,20,C.byref(enabled),C.sizeof(enabled))
-        # COLORREF stores red in the low byte: border, caption, caption text.
-        colors=(0x00383230,0x001d1a18,0x00ede8e6) if dark else (0x00e5ddd9,0x00f4f0ee,0x00332a25)
+        colors=frame_colors(palette) if palette else (0xffffffff,)*3
         for kind,color in zip((34,35,36),colors):
             value=C.c_uint32(0xffffffff if high else color)
             attribute(hwnd,kind,C.byref(value),C.sizeof(value))

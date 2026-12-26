@@ -10,6 +10,36 @@ P=C.c_void_p;D=C.c_double;I=C.c_int
 
 
 # ==========================================
+# Function: Fit the entire year to a narrow or expanded mail reader.
+# Method: Center wide grids and reserve only the space required for weekday labels and the last outline.
+# ==========================================
+def calendar_geometry(width):
+    margin=31 if width>=340 else 0
+    step=min(20,max(.1,(width-margin-3)/53))
+    left=margin+max(0,(width-margin-53*step)/2)
+    return left,step,max(step*.58,step-3)
+
+
+# ==========================================
+# Function: Place non-overlapping month captions in the available horizontal space.
+# Method: Prefer full months over a short opening fragment, and skip labels that would collide or clip.
+# ==========================================
+def calendar_months(start,left,step,width):
+    previous=None
+    minimum=35
+    boundary=left
+    for week in range(53):
+        first=start+timedelta(days=week*7)
+        if previous==first.month:continue
+        previous=first.month
+        x=left+week*step
+        if week==0 and first.day>7:continue
+        if x<boundary or x+29>width:continue
+        yield first,x
+        boundary=x+minimum
+
+
+# ==========================================
 # Function: Bind the bundled vector/text renderer once for all calendar repaints.
 # Method: Draw Unicode month labels with Pango and rounded cells at native device resolution.
 # ==========================================
@@ -57,7 +87,7 @@ class ActivityHeatmap:
         from math import ceil
         width=self.g.gtk_widget_get_allocated_width(widget)
         if width<40:return
-        height=max(88,ceil(29+7*min(17,max(4,(width-31)/53))))
+        height=max(60,ceil(29+7*calendar_geometry(width)[1]))
         if height!=getattr(self,'height',None):
             self.height=height;self.owner.app.queue.put((self.apply_height,height))
 
@@ -123,13 +153,16 @@ class ActivityHeatmap:
     def draw(self,widget,cr,data):
         from math import log2
         from .i18n import month_label
+        from .activity_style import heat_colors
+        from .appearance_theme import PRESETS,ROLES
         from .mail_activity import calendar_bounds
         g=self.g;cairo,pango,pc=drawing_api();today=date.today();start=calendar_bounds(today)[0]
         if self.data:today=date.fromisoformat(self.data['today']);start=date.fromisoformat(self.data['start'])
-        width=g.gtk_widget_get_allocated_width(widget);step=min(17,max(4,(width-31)/53));size=max(2,step-3);top=25;left=29
+        width=g.gtk_widget_get_allocated_width(widget);left,step,size=calendar_geometry(width);top=25
         color=g.libs['gtk'].gtk_style_context_get_color;color.restype=None;color.argtypes=[P,I,P]
         rgba=(D*4)();color(g.gtk_widget_get_style_context(widget),0,C.byref(rgba));dark=sum(rgba[:3])>1.5
-        colors=('#2b3039','#304d49','#387264','#469e84','#66d7ac') if dark else ('#e9edf0','#c2e5d6','#89c6ad','#4f9c81','#27715c')
+        palette=getattr(self.owner.app,'reader_palette',None) or dict(zip(ROLES,PRESETS['codex' if dark else 'paper'][1]))
+        colors=[tuple(int(c[i:i+2],16)/255 for i in (1,3,5)) for c in heat_colors(palette)]
         creator=g.libs['gtk'].gtk_widget_create_pango_layout;creator.restype=P;creator.argtypes=[P,C.c_char_p]
         layout=creator(widget,b'');font=pango.pango_font_description_from_string(b'Sans 9');pango.pango_layout_set_font_description(layout,font)
 
@@ -138,7 +171,7 @@ class ActivityHeatmap:
         # Method: Reuse one Pango layout and theme foreground throughout the paint callback.
         # ==========================================
         def text(value,x,y):
-            cairo.cairo_set_source_rgba(cr,*rgba[:3],.58);cairo.cairo_move_to(cr,x,y);pango.pango_layout_set_text(layout,value.encode(),-1);pc.pango_cairo_show_layout(cr,layout)
+            cairo.cairo_set_source_rgba(cr,*rgba[:3],.67);cairo.cairo_move_to(cr,x,y);pango.pango_layout_set_text(layout,value.encode(),-1);pc.pango_cairo_show_layout(cr,layout)
 
         # ==========================================
         # Function: Construct a smooth calendar cell or outline path.
@@ -150,23 +183,23 @@ class ActivityHeatmap:
                 cairo.cairo_arc(cr,cx,cy,radius,a,b)
             cairo.cairo_close_path(cr)
         try:
-            for index,label in ((0,_tr('一')),(2,_tr('三')),(4,_tr('五'))):text(label,0,top+index*step-2)
-            self.cells=[];month=None
+            if step>=9:
+                for index,label in ((0,_tr('一')),(2,_tr('三')),(4,_tr('五'))):
+                    text(label,left-31,top+index*step+(size-16)/2)
+            for first,x in calendar_months(start,left,step,width):text(month_label(first),x,0)
+            self.cells=[];selected=self.owner.selected.isoformat()
             for week in range(53):
                 first=start+timedelta(days=week*7)
-                if first.month!=month:
-                    if week<51:text(month_label(first),left+week*step,0)
-                    month=first.month
                 for weekday in range(7):
                     day=first+timedelta(days=weekday)
                     if day>today:continue
                     key=day.isoformat();counts=(self.data or {}).get('days',{}).get(key,{})
                     count=counts.get('received',0)+counts.get('sent',0);level=min(4,1+int(log2(count))) if count else 0
-                    color=colors[level];cairo.cairo_set_source_rgba(cr,*[int(color[i:i+2],16)/255 for i in (1,3,5)],1)
+                    cairo.cairo_set_source_rgba(cr,*colors[level],1)
                     x=left+week*step;y=top+weekday*step;rounded(x,y,size);cairo.cairo_fill(cr)
                     self.cells.append((key,x,y,size))
-                    if key==self.owner.selected.isoformat() or key==self.hover:
-                        cairo.cairo_set_source_rgba(cr,*rgba[:3],.95 if key==self.owner.selected.isoformat() else .45)
+                    if key==selected or key==self.hover:
+                        cairo.cairo_set_source_rgba(cr,*rgba[:3],.95 if key==selected else .45)
                         cairo.cairo_set_line_width(cr,1.2);rounded(x-1,y-1,size+2);cairo.cairo_stroke(cr)
         finally:pango.pango_font_description_free(font);g.g_object_unref(layout)
         return False

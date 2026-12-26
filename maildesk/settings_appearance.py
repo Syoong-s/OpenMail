@@ -5,6 +5,44 @@ import xml.etree.ElementTree as ET
 from .desktop_forms import form_xml
 
 ICONS=Path(__file__).parent/'desktop_assets/icons'
+
+
+# ==========================================
+# Function: Present the shortcut reference and app identity in the settings content column.
+# Method: Pair localized actions with real key labels and show the installed version with the platform.
+# ==========================================
+def settings_reference(form):
+    import os
+    from . import __version__
+    g=form.g
+    shortcuts=g.object(form.builder,'page_shortcuts')
+    for title,keys in [(_tr('写邮件'),'Ctrl+N'),(_tr('搜索'),'Ctrl+F'),(_tr('回复'),'Ctrl+R'),
+                       (_tr('全部回复'),'Ctrl+Shift+R'),(_tr('多选时全选'),'Ctrl+A'),
+                       (_tr('返回邮件 / 退出多选'),'Esc'),(_tr('打开设置'),'Ctrl+,')]:
+        row=g.gtk_box_new(0,5)
+        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(row),b'settings-option')
+        action=g.gtk_label_new(title.encode())
+        g.gtk_label_set_xalign(action,0);g.gtk_label_set_line_wrap(action,1)
+        g.gtk_box_pack_start(row,action,1,1,0)
+        for key in keys.split('+'):
+            keycap=g.gtk_label_new(key.encode())
+            g.gtk_style_context_add_class(g.gtk_widget_get_style_context(keycap),b'shortcut-key')
+            g.gtk_box_pack_start(row,keycap,0,0,0)
+        g.gtk_box_pack_start(shortcuts,row,0,1,0)
+    host=g.object(form.builder,'page_about')
+    brand=g.gtk_box_new(0,16)
+    g.gtk_style_context_add_class(g.gtk_widget_get_style_context(brand),b'about-brand')
+    g.gtk_box_pack_start(brand,g.image_file(ICONS.parent/'icon.svg',54),0,0,0)
+    details=g.gtk_box_new(1,4)
+    g.gtk_box_pack_start(brand,details,1,1,0)
+    platform='Windows 11 x64 · GTK / WebView2 / PDF.js' if os.name=='nt' else 'Linux amd64 · GTK / WebKitGTK / PDF.js'
+    for caption,style in [('TeleMail '+__version__,b'settings-heading'),(platform,b'muted')]:
+        text=g.gtk_label_new(caption.encode())
+        g.gtk_label_set_xalign(text,0);g.gtk_label_set_line_wrap(text,1)
+        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(text),style)
+        g.gtk_box_pack_start(details,text,0,1,0)
+    g.gtk_box_pack_start(host,brand,0,1,0);g.gtk_box_reorder_child(host,brand,0)
+    g.label(g.object(form.builder,'note_about'),_tr('\n本地邮件客户端，无应用云端服务。'))
 DESCRIPTIONS={'filters':_tr('全局和账号独立规则：账号优先、首条匹配停止。新邮件只自动执行一次；已有邮件可按任意缓存文件夹预览并手动运行。'),'conversations':_tr('选择哪些邮箱文件夹参与联系人的邮件对话汇总。'),'contacts':_tr('管理保存的联系人与最近来信地址。'),'general':_tr('按你的工作习惯调整客户端行为。'),'accounts':_tr('管理本机邮箱、连接与登录状态。'),'composer':_tr('专注撰写，设置默认的发送和回复方式。'),'templates':_tr('把常用内容保存为可重复使用的邮件模板。'),'inbox':_tr('调整优先邮件、发件人筛选与自动归类。'),'notifications':_tr('只接收你需要关注的邮件提醒。'),'scheduling':_tr('设置本机稍后发送与跟进提醒的时间。'),'appearance':_tr('选择主题、密度和邮件列表的呈现方式。'),'reading':_tr('调整阅读体验，同时保护远程内容隐私。'),'shortcuts':_tr('用键盘快速导航、搜索和回复。'),'privacy':_tr('掌控本地数据、凭据和外部内容。'),'storage':_tr('设置过期邮件自动整理、清理缓存并管理本机储存位置。'),'about':_tr('本地优先的独立桌面邮件客户端。')}
 
 # ==========================================
@@ -35,13 +73,6 @@ def child_xml(parent,kind,identity=None):
     return ET.SubElement(ET.SubElement(parent,'child'),'object',attrs)
 
 # ==========================================
-# Function: Create a packaged original line icon for one settings section.
-# Method: Keep image lookup local and use fixed compact size.
-# ==========================================
-def icon_xml(key):
-    node=ET.Element('object',{'class':'GtkImage'});property_xml(node,'file',str(ICONS/('settings-'+key+'.svg')));property_xml(node,'pixel-size',18);return ET.tostring(node,encoding='unicode')
-
-# ==========================================
 # Function: Build a single sidebar/stack settings workspace with flat option rows.
 # Method: Reuse typed field widgets while removing isolated card frames and oversized dropdowns.
 # ==========================================
@@ -53,12 +84,11 @@ def settings_xml(fields,pages,page_fields):
     sidebar=child_xml(sidebar_scroll,'GtkBox','settings_sidebar');property_xml(sidebar,'name','settings_sidebar');property_xml(sidebar,'orientation','vertical');property_xml(sidebar,'width-request',170);property_xml(sidebar,'spacing',2);property_xml(sidebar,'margin',10)
     packing=ET.SubElement(workspace.findall('child')[-1],'packing');ET.SubElement(packing,'property',{'name':'expand'}).text='False';ET.SubElement(packing,'property',{'name':'fill'}).text='True'
     property_xml(sidebar,'hexpand','False')
-    title=child_xml(sidebar,'GtkLabel');property_xml(title,'label',_tr('设置'));property_xml(title,'xalign',0);style_xml(title,'settings-sidebar-title')
     stack=child_xml(workspace,'GtkStack','settings_stack');property_xml(stack,'homogeneous','False');property_xml(stack,'transition-type','none');property_xml(stack,'transition-duration',0);property_xml(stack,'hexpand','True');property_xml(stack,'vexpand','True')
     mapping={field[0]:field for field in fields}
     for key,title in pages:
         button=child_xml(sidebar,'GtkButton','settings_nav_'+key);property_xml(button,'name','settings_nav_'+key);style_xml(button,'settings-navigation');line=child_xml(button,'GtkBox');property_xml(line,'spacing',10)
-        ET.SubElement(line,'child').append(ET.fromstring(icon_xml(key)));label=child_xml(line,'GtkLabel');property_xml(label,'label',title);property_xml(label,'xalign',0);property_xml(label,'hexpand','True')
+        child_xml(line,'GtkBox','settings_icon_'+key);label=child_xml(line,'GtkLabel');property_xml(label,'label',title);property_xml(label,'xalign',0);property_xml(label,'hexpand','True')
         wrapper=ET.SubElement(stack,'child');scroll=ET.SubElement(wrapper,'object',{'class':'GtkBox' if key=='contacts' else 'GtkScrolledWindow'});property_xml(scroll,'orientation' if key=='contacts' else 'hscrollbar-policy','vertical' if key=='contacts' else 'never');packing=ET.SubElement(wrapper,'packing');ET.SubElement(packing,'property',{'name':'name'}).text=key;ET.SubElement(packing,'property',{'name':'title'}).text=title
         page=child_xml(scroll,'GtkBox');property_xml(page,'orientation','vertical');property_xml(page,'spacing',8);property_xml(page,'margin',24)
         heading=child_xml(page,'GtkLabel');property_xml(heading,'label',title);property_xml(heading,'xalign',0);style_xml(heading,'settings-heading')

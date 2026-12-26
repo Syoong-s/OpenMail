@@ -48,6 +48,24 @@ class WebTests(unittest.TestCase):
         self.temp.cleanup()
 
     # ==========================================
+    # Function: Keep the local browser workspace, modal titles and vector brand available offline.
+    # Method: Resolve each application stylesheet, script and image from a demo server using its actual MIME type.
+    # ==========================================
+    def test_local_client_assets(self):
+        from maildesk.web import STATIC
+        with self.client.open(self.base + '/') as response:
+            page = response.read().decode('utf-8')
+        for path, mime, source in (('/brand.svg','image/svg+xml',STATIC.parent/'desktop_assets/brand-on-dark.svg'),
+                                   ('/style.css','text/css',STATIC/'style.css'),('/app.js','text/javascript',STATIC/'app.js')):
+            self.assertIn('"'+path+'"', page)
+            with self.client.open(self.base + path) as response:
+                self.assertEqual(response.info().get_content_type(), mime)
+                self.assertEqual(response.read(), source.read_bytes())
+        for name in ('composer','help','learn'):
+            self.assertIn('aria-labelledby="'+name+'-title"', page)
+            self.assertIn('id="'+name+'-title"', page)
+
+    # ==========================================
     # Function: Send authenticated fixture API requests.
     # Method: Add the app's exact Origin and CSRF header for JSON mutations.
     # ==========================================

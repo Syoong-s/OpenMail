@@ -24,37 +24,61 @@ class InboxUI:
         self.g.gtk_widget_set_tooltip_text(self.widget('view_toggle'),_tr('切换收件箱视图').encode())
         for name,title,icon in [('view_settings',_tr('视图设置'),'settings-inbox'),('reclassify',_tr('重新归类'),'settings-classification'),('save_search',_tr('保存搜索'),'folder-favorite')]:
             icon_action(self.g,self.widget(name),title,icon,16)
+            self.g.gtk_button_set_label(self.widget(name),title.encode())
         self.fill_inbox_modes()
 
     # ==========================================
     # Function: Populate the saved inbox selector without recursive change callbacks.
-    # Method: Keep saved view identities in the hidden selector and show three illustrated mode tiles.
+    # Method: Keep saved view identities in the selector and summarize each mode with an icon and a localized caption.
     # ==========================================
     def fill_inbox_modes(self):
-        from pathlib import Path
         self.inbox_filling=True;g=self.g;active=self.inboxes.active()['id'];rows=self.inboxes.all()
         combo=self.widget('inbox_mode');g.gtk_combo_box_text_remove_all(combo)
         for row in rows:g.gtk_combo_box_text_append(combo,row['id'].encode(),row['name'].encode())
         g.gtk_combo_box_set_active_id(combo,active.encode());self.inbox_filling=False
         g.disconnect('inbox-view-choices');host=self.widget('inbox_view_choices');g.clear(host);self.inbox_view_buttons={}
         current=self.inboxes.active()
-        from .desktop_general import bind,P,I
-        bind(self,'gtk','gtk_orientable_set_orientation',None,P,I)(host,1)
-        tile_row=None
-        for index,(mode,title) in enumerate(MODES.items()):
-            if index%2==0:
-                tile_row=g.gtk_box_new(0,10);g.gtk_box_pack_start(host,tile_row,0,1,0)
-            row=current if current['mode']==mode else next((item for item in rows if item['mode']==mode),None)
-            button=g.gtk_button_new();g.gtk_widget_set_size_request(button,156,-1)
-            content=g.gtk_box_new(1,7);g.gtk_container_add(button,content)
-            g.gtk_box_pack_start(content,g.image_file(Path(__file__).parent/'desktop_assets/icons'/('inbox-preview-'+mode+'.svg'),150),0,1,0)
-            label=g.gtk_label_new(title.encode());g.gtk_style_context_add_class(g.gtk_widget_get_style_context(label),b'inbox-mode-title');g.gtk_box_pack_start(content,label,0,1,0)
-            caption=g.gtk_label_new(('Contact Mail' if mode=='conversations' else 'Classic Inbox' if mode=='classic' else 'Smart Inbox').encode());g.gtk_style_context_add_class(g.gtk_widget_get_style_context(caption),b'inbox-mode-caption');g.gtk_box_pack_start(content,caption,0,1,0)
-            g.gtk_widget_set_tooltip_text(button,((row['name']+' · ') if row else '').encode()+{'focused':_tr('按重要程度和类别归组'),'smart':_tr('先处理未读邮件'),'classic':_tr('所有邮件按时间排列'),'conversations':_tr('按联系人跨主题阅读和撰写邮件')}[mode].encode())
-            context=g.gtk_widget_get_style_context(button);g.gtk_style_context_add_class(context,b'inbox-view-choice')
-            if current['mode']==mode:g.gtk_style_context_add_class(context,b'active')
-            g.connect(button,'clicked',lambda *unused,choice=mode:self.run_action(lambda:self.select_inbox_mode(choice)),group='inbox-view-choices');g.gtk_box_pack_start(tile_row,button,1,1,0);self.inbox_view_buttons[row['id'] if row else 'mode:'+mode]=button
+        for mode,title in MODES.items():
+            selected=current['mode']==mode
+            row=current if selected else next((item for item in rows if item['mode']==mode),None)
+            button=self.inbox_mode_button(mode,title,selected,row)
+            g.connect(button,'clicked',lambda *unused,choice=mode:self.run_action(lambda:self.select_inbox_mode(choice)),group='inbox-view-choices')
+            g.gtk_box_pack_start(host,button,0,1,0)
+            self.inbox_view_buttons[row['id'] if row else 'mode:'+mode]=button
         g.gtk_widget_show_all(host)
+
+    # ==========================================
+    # Function: Present the same four layouts in both the switcher and the add-view dialog.
+    # Method: Pair an original icon with a bounded description and let the active style reveal the checkmark.
+    # ==========================================
+    def inbox_mode_button(self,mode,title,selected=False,row=None):
+        from pathlib import Path
+        g=self.g
+        icons=Path(__file__).parent/'desktop_assets/icons'
+        modes={
+            'focused':('inbox-focused',_tr('按重要程度和类别归组')),
+            'smart':('inbox-cards',_tr('先处理未读邮件')),
+            'classic':('inbox-list',_tr('所有邮件按时间排列')),
+            'conversations':('settings-conversations',_tr('按联系人跨主题阅读和撰写邮件')),
+        }
+        icon,description=modes[mode]
+        button=g.gtk_button_new();g.gtk_widget_set_size_request(button,266,-1)
+        context=g.gtk_widget_get_style_context(button)
+        g.gtk_style_context_add_class(context,b'inbox-view-choice')
+        line=g.gtk_box_new(0,12);g.gtk_container_add(button,line)
+        g.gtk_box_pack_start(line,g.image_file(icons/(icon+'.svg'),20),0,0,0)
+        content=g.gtk_box_new(1,2);g.gtk_box_pack_start(line,content,1,1,0)
+        for text,role in ((title,b'inbox-mode-title'),(description,b'inbox-mode-caption')):
+            label=g.gtk_label_new(text.encode());g.gtk_label_set_xalign(label,0)
+            g.gtk_label_set_line_wrap(label,1);g.gtk_label_set_max_width_chars(label,34)
+            g.gtk_style_context_add_class(g.gtk_widget_get_style_context(label),role)
+            g.gtk_box_pack_start(content,label,0,1,0)
+        if selected:g.gtk_style_context_add_class(context,b'active')
+        check=g.image_file(icons/'spark-layout-done.svg',17)
+        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(check),b'inbox-mode-check')
+        g.gtk_box_pack_start(line,check,0,0,0)
+        g.gtk_widget_set_tooltip_text(button,((row['name']+' · ') if row else '').encode()+description.encode())
+        return button
 
     # ==========================================
     # Function: Select a real inbox mode while retaining existing view customization.
@@ -121,7 +145,7 @@ class InboxUI:
         self.g.label(form.note,_tr('聚焦列表：按重要程度和类别归组。未读卡片：分组展示未读，已读另列。简洁列表：按时间排列。\n分组标识：priority、personal、verification、notification、newsletter、pinned、seen。'))
         form.button(_tr('取消'),-6)
         if not create:
-            form.button(_tr('删除此视图'),2)
+            form.button(_tr('删除此视图'),2,destructive=True)
             form.button(_tr('恢复全部卡片'),3)
         form.button(_tr('保存并使用'),1)
         self.g.gtk_widget_show_all(form.window);response=self.g.gtk_dialog_run(form.window)
@@ -192,12 +216,15 @@ class InboxUI:
         self.inboxes.save(value);self.refresh()
 
     # ==========================================
-    # Function: Toggle search from the compact toolbar or explicitly reveal it for a shortcut.
-    # Method: Clear hidden filters on close and restore keyboard focus to the message list.
+    # Function: Switch the title bar between its search prompt and the actual mail search field.
+    # Method: Preserve Ctrl+F and Escape, restore the list on close, and respect modal editors.
     # ==========================================
     def show_search(self,opened=None):
         if opened is None:opened=not bool(self.g.gtk_revealer_get_reveal_child(self.widget('search_revealer')))
+        if opened and any(self.g.surfaces.states[key]['kind']=='dialog' for key in self.g.surfaces.opened):
+            return
         self.g.gtk_revealer_set_reveal_child(self.widget('search_revealer'),opened)
+        self.g.gtk_stack_set_visible_child_name(self.widget('header_search'), b'entry' if opened else b'prompt')
         if opened:self.close_navigation();self.g.gtk_widget_grab_focus(self.widget('search'))
         else:
             self.g.text(self.widget('search'),'')
@@ -223,23 +250,19 @@ class InboxUI:
         self.g.gtk_box_pack_start(self.widget('body_host'),self.html_reader.widget,1,1,0);self.html_reader.attached()
 
     # ==========================================
-    # Function: Offer the three inbox layouts as distinct native preview tiles.
+    # Function: Offer the available inbox layouts as keyboard-accessible rows.
     # Method: Choose a mode first, then configure the new persistent view.
     # ==========================================
     def choose_inbox_mode(self):
         from .desktop_forms import Form
-        form=Form(self,_tr('增加收件箱视图'),[],800)
-        choices=self.g.gtk_box_new(0,16);selected=[]
-        descriptions={'focused':_tr('━ ━ ━\n▸ 通知\n▸ 动态\n\n按重要程度归组'),
-                      'smart':_tr('▣ 个人  3\n▣ 通知  5\n▣ 动态  2\n\n先处理未读邮件'),
-                      'classic':_tr('━ ━ ━\n━ ━ ━\n━ ━ ━\n\n所有邮件按时间排列'),
-                      'conversations':_tr('◉ 联系人\n  ▰ 收件\n    ▰ 已发送\n\n按联系人跨主题对话')}
+        form=Form(self,_tr('增加收件箱视图'),[],475)
+        choices=self.g.gtk_box_new(1,3);selected=[]
+        self.g.gtk_widget_set_margin_start(choices,12);self.g.gtk_widget_set_margin_end(choices,12)
         for mode,title in MODES.items():
-            button=self.g.gtk_button_new_with_label((title+'\n\n'+descriptions[mode]).encode())
-            self.g.gtk_widget_set_size_request(button,220,220)
-            self.g.gtk_box_pack_start(choices,button,1,1,0)
+            button=self.inbox_mode_button(mode,title)
+            self.g.gtk_box_pack_start(choices,button,0,1,0)
             self.g.connect(button,'clicked',lambda *unused,key=mode:(selected.append(key),self.g.gtk_dialog_response(form.window,1)),group=form.group)
-        self.g.gtk_box_pack_start(self.g.gtk_dialog_get_content_area(form.window),choices,1,1,20)
+        self.g.gtk_box_pack_start(self.g.gtk_dialog_get_content_area(form.window),choices,1,1,8)
         self.g.label(form.note,_tr('为同一个收件箱增加不同视图；邮件和文件夹保持原样。'))
         form.button(_tr('取消'),-6);self.g.gtk_widget_show_all(form.window);response=self.g.gtk_dialog_run(form.window);form.close()
         if response==1 and selected:self.inbox_dialog(selected[0])
@@ -354,7 +377,7 @@ class InboxUI:
     def apply_avatar(self,widget,sender,account,state=None):
         value=self.identity_colors.style(sender,account,state)
         header=widget==self.widget('sender_avatar')
-        provider=self.g.style(widget,'label { background-color: '+value['background']+'; color: #ffffff; border: 2px solid '+value['border']+'; }',getattr(self,'header_avatar_provider',None) if header else None)
+        provider=self.g.style(widget,'label { background-color: '+value['background']+'; color: #ffffff; border: 1px solid '+value['border']+'; }',getattr(self,'header_avatar_provider',None) if header else None)
         if header:self.header_avatar_provider=provider
         self.g.gtk_widget_set_tooltip_text(widget,(sender+' · '+account).encode())
         return provider

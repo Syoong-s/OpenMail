@@ -3,12 +3,12 @@
   <h1>TeleMail</h1>
   <p>本地优先的桌面邮件客户端，支持 Windows 与 Linux。</p>
   <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
-  <p><a href="https://github.com/Syoong-s/OpenMail/releases/tag/v0.57.1">下载 0.57.1</a> · <a href="#开始使用">开始使用</a> · <a href="docs/BUILDING.md">从源码构建</a></p>
+  <p><a href="https://github.com/Syoong-s/OpenMail/releases/tag/v0.58.0">下载 0.58.0</a> · <a href="#开始使用">开始使用</a> · <a href="docs/BUILDING.md">从源码构建</a></p>
 </div>
 
 ![TeleMail 中文界面：聚焦收件箱与每日邮件活动](docs/screenshots/main-zh_CN.png)
 
-<p align="center"><sub>中文界面 · 聚焦收件箱、每日收发统计与邮件时间线。截图中的邮件均为合成演示数据。</sub></p>
+<p align="center"><sub>TeleMail 0.58.0 · 聚焦列表、每日收发统计与邮件时间线。截图中的邮件均为合成演示数据。</sub></p>
 
 TeleMail 将多个邮箱、聚焦收件箱和联系人对话整合到同一个工作空间。邮件操作先在本地生效，再由后台隐式同步。邮件、凭据和附件预览保留在你的电脑上；客户端直接连接邮箱服务商，不依赖 TeleMail 自建云服务，也不上传遥测数据。
 
@@ -27,13 +27,13 @@ TeleMail 将多个邮箱、聚焦收件箱和联系人对话整合到同一个�
 
 ## 开始使用
 
-从 [GitHub Releases](https://github.com/Syoong-s/OpenMail/releases/tag/v0.57.1) 下载对应平台的发行包。
+从 [GitHub Releases](https://github.com/Syoong-s/OpenMail/releases/tag/v0.58.0) 下载对应平台的发行包。
 
 | 平台 | 发行包 | 启动方式 |
 | --- | --- | --- |
-| **Windows 11 · x64** | `telemail-0.57.1-windows-amd64.zip` | 完整解压后，打开 `TeleMail-Windows-amd64/TeleMail.exe`。 |
-| **Debian / Ubuntu · amd64** | `telemail-desktop_0.57.1_amd64.deb` | 执行 `sudo apt install ./telemail-desktop_0.57.1_amd64.deb`，随后从应用菜单启动，或运行 `telemail`。 |
-| **Linux 可移动包 · x86-64** | `telemail-0.57.1-linux-amd64.tar.gz` | 解压后运行 `TeleMail-Linux-amd64/TeleMail`；使用 `--install-user` 注册应用菜单入口。 |
+| **Windows 11 · x64** | `telemail-0.58.0-windows-amd64.zip` | 完整解压后，打开 `TeleMail-Windows-amd64/TeleMail.exe`。 |
+| **Debian / Ubuntu · amd64** | `telemail-desktop_0.58.0_amd64.deb` | 执行 `sudo apt install ./telemail-desktop_0.58.0_amd64.deb`，随后从应用菜单启动，或运行 `telemail`。 |
+| **Linux 可移动包 · x86-64** | `telemail-0.58.0-linux-amd64.tar.gz` | 解压后运行 `TeleMail-Linux-amd64/TeleMail`；使用 `--install-user` 注册应用菜单入口。 |
 
 ### 运行依赖
 
@@ -78,7 +78,7 @@ TeleMail --version
 
 ## 文档
 
-[构建与测试](docs/BUILDING.md) · [开发说明](Develop.md) · [本地即时操作与同步](docs/LOCAL_FIRST_SYNC.md) · [邮件概览](docs/MAIL_OVERVIEW.md) · [界面翻译](docs/LOCALIZATION.md) · [更新记录](docs/CHANGELOG.md)
+[构建与测试](docs/BUILDING.md) · [界面预览与检查](docs/UI_REVIEW_2026-12.md) · [开发说明](Develop.md) · [本地即时操作与同步](docs/LOCAL_FIRST_SYNC.md) · [邮件概览](docs/MAIL_OVERVIEW.md) · [界面翻译](docs/LOCALIZATION.md) · [更新记录](docs/CHANGELOG.md)
 
 ## 开源协议
 

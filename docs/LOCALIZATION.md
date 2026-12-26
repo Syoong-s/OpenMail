@@ -1,13 +1,13 @@
 # Interface languages / 界面语言
 
-TeleMail 0.57.0 includes English and Simplified Chinese. Open **Settings → Appearance → Interface language**, choose a language, click **Save**, and restart the application. The language remains unchanged in the current session, so open editors and drafts are not interrupted.
+TeleMail includes English and Simplified Chinese. Open **Settings → Appearance → Interface language**, choose a language, click **Save**, and restart the application. The language remains unchanged in the current session, so open editors and drafts are not interrupted.
 
-TeleMail 0.57.0 内置简体中文和完整英文桌面界面。在 **设置 → 外观 → 界面语言** 选择语言，保存后重启生效。当前会话保持原语言，不中断正在编辑的草稿。
+TeleMail 内置简体中文和英文桌面界面。在 **设置 → 外观 → 界面语言** 选择语言，保存后重启生效。当前会话保持原语言，不中断正在编辑的草稿。
 
 ## Scope and data boundaries
 
 - The catalog covers the desktop shell, all 16 settings pages, account sign-in, folders, contacts, filters, composer, notifications, application errors and TeleMail-owned PDF viewer controls. English dates do not depend on the Windows regional language.
-- Native calendar names also follow the selected language: Windows uses a locale on the application's UI thread, and English Linux sessions use `LC_TIME=C`. The system language and timezone are unchanged. GTK 3 reads Windows calendar names through `GetThreadLocale`, as shown in its [calendar implementation](https://github.com/GNOME/gtk/blob/gtk-3-24/gtk/gtkcalendar.c).
+- The [scheduling calendar](../maildesk/schedule_calendar.py) uses TeleMail's selected language for month names, weekday headings and date tooltips. Weeks start on Monday in Chinese and Sunday in English. The calendar leaves the operating system's locale and time zone unchanged.
 - The saved `interface_language` preference uses stable `zh_CN` / `en` codes. Startup reads the existing preference before creating GTK widgets. Missing or invalid preferences fall back to Simplified Chinese. No mail migration is required.
 - Mail contents, contact names, account titles, custom view/folder names, classifier keywords and server folder identities are not translated. Built-in saved view names and application-generated explanations are localized only when displayed.
 - Translations are bundled in `maildesk/locales/en.json`; no online translation service or additional Python package is used. Operating-system dialogs and provider error messages use their respective system/provider language.

@@ -38,41 +38,58 @@ class FocusUI(FocusPreviewUI):
         self.focus_group='';self.limit=100;self.refresh()
 
     # ==========================================
-    # Function: Render a single horizontal category composition row.
-    # Method: Make each retained card one navigation button with a subtle semantic category accent.
+    # Function: Keep each focused category a single compact, keyboard-accessible destination.
+    # Method: Align the category icon, name, sender preview and count in a retained row.
     # ==========================================
     def summary_row(self,section):
-        g=self.g;row=g.gtk_list_box_row_new();box=g.gtk_box_new(1,6);line=g.gtk_box_new(0,7)
-        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(row),b'focus-summary')
+        g=self.g
+        row=g.gtk_list_box_row_new()
         category=section['key'].split(':')[0]
-        if category in ('pinned','verification','notification','newsletter'):g.gtk_style_context_add_class(g.gtk_widget_get_style_context(row),('focus-'+category).encode())
-        button=g.gtk_button_new();title=g.gtk_label_new(summary_title(section).encode())
-        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(title),b'focus-title')
-        g.gtk_label_set_xalign(title,0);g.gtk_box_pack_start(box,title,0,1,0)
+        icons={'pinned':'spark-layout-pin','verification':'focus-key',
+               'notification':'settings-notifications','newsletter':'inbox-list'}
+        context=g.gtk_widget_get_style_context(row)
+        g.gtk_style_context_add_class(context,b'focus-summary')
+        if category in icons:
+            g.gtk_style_context_add_class(context,('focus-'+category).encode())
+        button=g.gtk_button_new()
+        line=g.gtk_box_new(0,9)
+        icon=Path(__file__).parent/'desktop_assets/icons'/(icons.get(category,'spark-layout-inbox')+'.svg')
+        g.gtk_box_pack_start(line,g.image_file(icon,17),0,0,0)
+        entry={'row':row,'button':button}
+        for role in ('title','senders','count'):
+            label=g.gtk_label_new(b'')
+            g.gtk_style_context_add_class(g.gtk_widget_get_style_context(label),('focus-'+role).encode())
+            if role!='count':
+                g.gtk_label_set_xalign(label,0)
+                g.gtk_label_set_ellipsize(label,3)
+                g.gtk_label_set_max_width_chars(label,13 if role=='title' else 28)
+            g.gtk_box_pack_start(line,label,role=='senders',1,0)
+            entry[role]=label
         g.connect(button,'clicked',lambda *unused,key=section['key']:self.open_focus_group(key),group='focus-summaries')
-        self.summary_rows[section['key']]={'row':row,'button':button,'title':title,'line':line,'section':section}
-        self.update_summary_senders(self.summary_rows[section['key']],section)
-        g.gtk_box_pack_start(box,line,0,1,0)
-        g.gtk_container_add(button,box);g.gtk_container_add(row,button);g.gtk_container_add(self.widget('focus_summaries'),row);g.gtk_list_box_row_set_selectable(row,0)
+        self.summary_rows[section['key']]=entry
+        self.update_summary_senders(entry,section)
+        g.gtk_container_add(button,line)
+        g.gtk_container_add(row,button)
+        g.gtk_container_add(self.widget('focus_summaries'),row)
+        g.gtk_list_box_row_set_selectable(row,0)
         return row
 
     # ==========================================
-    # Function: Update a focused card's sender strip after its membership changes.
-    # Method: Rebuild only the small avatar strip when its displayed senders actually differ.
+    # Function: Refresh compact category labels without recreating the controls.
+    # Method: Keep total and unread counts distinguishable and expose full details on hover.
     # ==========================================
     def update_summary_senders(self,entry,section):
-        senders=[(item['sender'],item.get('sender_name'),item['account']) for item in section['recent_senders']]
-        avatar_state=getattr(self,'focus_avatar_state',None);signature=(senders,repr(avatar_state))
-        if entry.get('senders')==signature:return
-        entry['senders']=signature;g=self.g;line=entry['line'];g.clear(line)
-        for item in section['recent_senders']:
-            avatar=g.gtk_label_new((item.get('sender_name') or item['sender'])[:1].upper().encode())
-            g.gtk_style_context_add_class(g.gtk_widget_get_style_context(avatar),b'summary-avatar')
-            self.apply_avatar(avatar,item['sender'],item['account'],avatar_state)
-            g.gtk_box_pack_start(line,avatar,0,0,0)
-        names=_join_ui('、',((item.get('sender_name') or item['sender'].split('@')[0] for item in section['recent_senders'])))
-        label=g.gtk_label_new(names.encode());g.gtk_style_context_add_class(g.gtk_widget_get_style_context(label),b'mail-preview');g.gtk_label_set_ellipsize(label,3);g.gtk_label_set_max_width_chars(label,22)
-        g.gtk_box_pack_start(line,label,1,1,0);g.gtk_widget_show_all(line)
+        g=self.g
+        entry['section']=section
+        count=section.get('count',len(section.get('items',())))
+        unread=section.get('unread',0)
+        names=_join_ui('、',((item.get('sender_name') or item['sender'].split('@')[0]) for item in section['recent_senders']))
+        g.label(entry['title'],section['title'])
+        g.label(entry['senders'],names)
+        g.label(entry['count'],'…' if count is None else _tr('{0} 未读').format(unread) if unread else str(count))
+        context=g.gtk_widget_get_style_context(entry['count'])
+        (g.gtk_style_context_add_class if unread else g.gtk_style_context_remove_class)(context,b'has-unread')
+        g.gtk_widget_set_tooltip_text(entry['button'],(summary_title(section).rstrip(' ›')+('\n'+names if names else '')).encode())
 
     # ==========================================
     # Function: Construct the three compact left-side actions for one message.

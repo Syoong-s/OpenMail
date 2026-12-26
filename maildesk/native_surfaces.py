@@ -426,7 +426,13 @@ class NativeSurfaces:
         from .ui_actions import icon_action
         close=icon_action(g,g.gtk_button_new(),_tr('关闭'),'composer-close',16);g.gtk_box_pack_start(header,close,0,0,0);g.connect(close,'clicked',lambda *unused:g.gtk_dialog_response(controller,-6),group=state['group']);g.gtk_box_pack_start(frame,header,0,1,0)
         scroll=g.gtk_scrolled_window_new(None,None);g.gtk_scrolled_window_set_policy(scroll,2,1);g.gtk_scrolled_window_set_propagate_natural_height(scroll,1);g.gtk_container_add(scroll,state['content']);g.gtk_box_pack_start(frame,scroll,1,1,0);state['scroll']=scroll;state['title_label']=label
-        footer=g.gtk_box_new(0,8);g.gtk_widget_set_halign(footer,2);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(footer),b'surface-editor-footer');g.gtk_box_pack_start(frame,footer,0,1,0);state['footer']=footer;state['header']=header
+        footer=g.gtk_box_new(0,0)
+        actions=g.gtk_box_new(0,8)
+        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(footer),b'surface-editor-footer')
+        g.gtk_widget_set_halign(actions,2)
+        g.gtk_box_pack_start(footer,actions,1,1,0)
+        g.gtk_box_pack_start(frame,footer,0,1,0)
+        state.update(footer=footer,actions=actions,header=header)
         if state['placement']!='side':
             backdrop=g.gtk_event_box_new();g.gtk_event_box_set_visible_window(backdrop,1);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(backdrop),b'surface-dimmer');g.gtk_overlay_add_overlay(overlay,backdrop);state['backdrop']=backdrop;self.raise_widget(overlay,frame)
         g.connect(controller,'response',lambda widget,result,data:self.dialog_response(controller,result),types=[P,C.c_int,P],group=state['group']);return state
@@ -488,7 +494,7 @@ class NativeSurfaces:
     def dialog_add_button(self,controller,title,response):
         state=self.states.get(controller)
         if not state or state['kind']!='dialog':return self.orig['gtk_dialog_add_button'](controller,title,response)
-        g=self.g;button=g.gtk_button_new_with_label(title);g.gtk_box_pack_start(state['footer'],button,0,0,0);g.connect(button,'clicked',lambda *unused:g.gtk_dialog_response(controller,response),group=state['group']);return button
+        g=self.g;button=g.gtk_button_new_with_label(title);g.gtk_box_pack_start(state['actions'],button,0,0,0);g.connect(button,'clicked',lambda *unused:g.gtk_dialog_response(controller,response),group=state['group']);return button
 
     # ==========================================
     # Function: Preserve dialog sizing APIs while controlling the visible card's width.
@@ -662,12 +668,17 @@ class NativeSurfaces:
 
     # ==========================================
     # Function: Unwind all managed nested loops before desktop shutdown.
-    # Method: Cancel surfaces, then disconnect root observers and release capture gestures.
+    # Method: Cancel editors and dispose menu frames before their host overlay or builder-owned anchors disappear.
     # ==========================================
     def shutdown(self):
         if self.stopping:return
         self.stopping=True
         for key in list(reversed(self.opened)):self.close(key)
+        # Builder-owned buttons can outlive the overlay. Their destroy handlers must
+        # never dereference a frame that GTK has already finalized with the window.
+        for key,state in list(self.states.items()):
+            if state['kind']=='menu' and state['frame']:
+                self.dispose(key)
         for root in self.roots.values():
             if root['layout_source']:self.g.g_source_remove(root['layout_source']);root['layout_source']=0
             self.retire(root['group']);self.g.g_object_unref(root['gesture'])

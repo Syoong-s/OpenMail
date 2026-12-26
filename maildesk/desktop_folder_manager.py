@@ -4,6 +4,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 from .desktop_forms import Form,form_xml
 from .local_mail import LOCAL_ACCOUNT,LOCAL_LABEL
+from .ui_actions import icon_action
 
 # ==========================================
 # Function: Build a folder browser with icon actions and focused typed details.
@@ -50,7 +51,7 @@ def manage_folders(app,account_id=None):
         ('operation',_tr('操作'),'combo',[(v,t) for v,t in [('create',_tr('创建文件夹')),('rename',_tr('重命名 / 移动层级')),('delete',_tr('删除空文件夹')),('favorite',_tr('收藏文件夹')),('unfavorite',_tr('取消收藏')),('subscribe',_tr('订阅')),('unsubscribe',_tr('取消订阅')),('color',_tr('设置颜色')),('mapping',_tr('设为系统文件夹'))]]),
         ('color',_tr('颜色'),'combo',[('', _tr('默认')),('purple',_tr('紫色')),('blue',_tr('蓝色')),('green',_tr('绿色')),('orange',_tr('橙色')),('red',_tr('红色'))]),
         ('special',_tr('系统用途'),'combo',[('archive',_tr('归档')),('trash',_tr('废纸篓')),('spam',_tr('垃圾邮件')),('sent',_tr('已发送')),('drafts',_tr('草稿'))])]
-    form=Form(app,_tr('TeleMail · 文件夹'),fields,990,layout=folder_manager_xml(fields));app.folder_manager_form=form
+    form=Form(app,_tr('管理文件夹'),fields,990,layout=folder_manager_xml(fields));app.folder_manager_form=form
     form.folder_buttons={};form.account_headings={};form.operation_buttons={};form.context_buttons={}
     form.detail_rows={key:g.object(form.builder,'folder_row_'+key) for key,*unused in fields}
     g.gtk_style_context_add_class(g.gtk_widget_get_style_context(form.window),b'modern-folder-manager')
@@ -61,6 +62,9 @@ def manage_folders(app,account_id=None):
     def selected_folder(account,path):
         form.value('account',account);form.value('folder',path);form.value('path',path)
         g.label(g.object(form.builder,'folder_manager_title'),path)
+        for identity,button in form.folder_buttons.items():
+            context=g.gtk_widget_get_style_context(button)
+            (g.gtk_style_context_add_class if identity==(account,path) else g.gtk_style_context_remove_class)(context,b'active')
     # ==========================================
     # Function: Show only details relevant to the chosen folder command.
     # Method: Keep advanced field APIs while preventing hidden rows from reappearing through show_all.
@@ -71,7 +75,11 @@ def manage_folders(app,account_id=None):
             shown=key!='folder' and (key not in ('target','color','special') or operation=={'target':'rename','color':'color','special':'mapping'}[key])
             g.gtk_widget_set_no_show_all(row,not shown);g.gtk_widget_set_visible(row,shown)
             if shown:g.gtk_widget_show_all(row)
-        if hasattr(form,'apply_button'):g.gtk_button_set_label(form.apply_button,{'create':_tr('创建文件夹'),'rename':_tr('重命名'),'delete':_tr('删除空文件夹')}.get(operation,_tr('保存设置')).encode())
+        if hasattr(form,'apply_button'):
+            g.gtk_button_set_label(form.apply_button,{'create':_tr('创建文件夹'),'rename':_tr('重命名'),'delete':_tr('删除空文件夹')}.get(operation,_tr('保存设置')).encode())
+            context=g.gtk_widget_get_style_context(form.apply_button)
+            for role,enabled in ((b'destructive-action',operation=='delete'),(b'suggested-action',operation!='delete')):
+                (g.gtk_style_context_add_class if enabled else g.gtk_style_context_remove_class)(context,role)
     # ==========================================
     # Function: Prepare an icon or context command for the selected folder.
     # Method: Populate exact source/new paths and focus only the input required by that operation.
@@ -114,9 +122,14 @@ def manage_folders(app,account_id=None):
             g.gtk_widget_set_tooltip_text(button,(account+' / '+row['folder']).encode());g.gtk_box_pack_start(line,button,1,1,0)
             g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),b'folder-manager-row')
             g.connect(button,'clicked',lambda *unused,a=account,p=row['folder']:selected_folder(a,p),group=form.group);form.folder_buttons[(account,row['folder'])]=button
-            menu=g.gtk_menu_button_new();g.gtk_button_set_label(menu,'•••'.encode());popup=g.gtk_popover_new(menu);options=g.gtk_box_new(1,3);g.gtk_container_set_border_width(options,6);g.gtk_container_add(popup,options);g.gtk_menu_button_set_popover(menu,popup)
+            menu=icon_action(g,g.gtk_menu_button_new(),_tr('更多操作'),'spark-layout-more',16)
+            popup=g.gtk_popover_new(menu);options=g.gtk_box_new(1,3);g.gtk_container_set_border_width(options,6);g.gtk_container_add(popup,options);g.gtk_menu_button_set_popover(menu,popup)
             for operation,title in [('subfolder',_tr('新建子文件夹')),('unfavorite' if row['favorite'] else 'favorite',_tr('取消收藏') if row['favorite'] else _tr('加入收藏')),('rename',_tr('重命名')),('color',_tr('文件夹颜色')),('unsubscribe' if row['subscribed'] else 'subscribe',_tr('取消订阅') if row['subscribed'] else _tr('订阅')),('delete',_tr('删除空文件夹'))]:
                 action=g.gtk_button_new_with_label(title.encode());g.gtk_box_pack_start(options,action,0,1,0)
+                g.gtk_button_set_alignment(action,0,.5)
+                context=g.gtk_widget_get_style_context(action)
+                g.gtk_style_context_add_class(context,b'popover-action')
+                if operation=='delete':g.gtk_style_context_add_class(context,b'destructive-action')
                 g.connect(action,'clicked',lambda *unused,op=operation,a=account,p=row['folder'],pop=popup:prepare(op,a,p,pop),group=form.group)
                 form.context_buttons[(account,row['folder'],operation)]=action
             g.gtk_widget_show_all(options);g.gtk_box_pack_start(line,menu,0,0,0);g.gtk_box_pack_start(tree,line,0,1,0)

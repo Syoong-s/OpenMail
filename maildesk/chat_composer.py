@@ -81,7 +81,9 @@ class ChatComposer:
         g.text(self.body,body,view=True);g.gtk_container_add(scroll,self.body)
         body_overlay=g.gtk_overlay_new();g.gtk_container_add(body_overlay,scroll);g.gtk_box_pack_start(self.bubble,body_overlay,0,1,0)
         self.placeholder=g.gtk_label_new(_tr('撰写回复…').encode());g.gtk_label_set_xalign(self.placeholder,0);g.gtk_widget_set_halign(self.placeholder,1);g.gtk_widget_set_valign(self.placeholder,1);g.gtk_widget_set_margin_start(self.placeholder,3);g.gtk_widget_set_margin_top(self.placeholder,2);g.gtk_widget_set_no_show_all(self.placeholder,1)
-        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.placeholder),b'chat-compose-placeholder');g.gtk_overlay_add_overlay(body_overlay,self.placeholder);bind(app,'gtk','gtk_overlay_set_overlay_pass_through',None,P,P,I)(body_overlay,self.placeholder,1)
+        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.placeholder),b'chat-compose-placeholder')
+        g.gtk_overlay_add_overlay(body_overlay,self.placeholder)
+        g.bind_text_hint(body_overlay,self.body,self.placeholder,self.group)
         from .reply_history import ReplyHistoryView,from_message,validated
         original=next((item for item in app.chat_items if item['id']==self.metadata.get('reply_source')),None)
         self.metadata['reply_history']=validated(draft.get('reply_history')) if job else from_message(original) if original else {}
@@ -346,7 +348,6 @@ class ChatComposer:
     # Method: Keep unsafe inherited routes blocked until reviewed in the full editor.
     # ==========================================
     def update_state(self):
-        self.g.gtk_widget_set_visible(self.placeholder,not bool(self.g.text(self.body,view=True)))
         account=(self.g.gtk_combo_box_get_active_id(self.account) or b'').decode();to=self.g.text(self.fields['to']);cc=self.g.text(self.fields['cc'])
         from .chat_composer_visuals import recipient_caption
         caption=recipient_caption(to,cc,self.bcc)

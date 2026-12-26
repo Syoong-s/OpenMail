@@ -49,7 +49,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         self.options, self.profile = options, DesktopProfile(options.demo, options.config, options.data)
         from .i18n import configure
         configure(self.profile.data)
-        from .i18n import language,native_calendar_language
+        from .i18n import language
         os.environ['LANGUAGE']='en' if language()=='en' else 'zh_CN'
         from .reader_runtime import prepare_readers
         prepare_readers()
@@ -60,7 +60,6 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         self.g.g_set_application_name(b'TeleMail')
         if not self.g.gtk_init_check(None, None):
             raise RuntimeError(_tr('无法初始化系统图形桌面，请在桌面会话中打开 TeleMail。'))
-        native_calendar_language()
         self.application = self.g.gtk_application_new(self.profile.application_id.encode(), 4|(32 if os.name=='nt' else 0))
         self.window = self.builder = self.service = self.lock_file = self.composer = None
         self.widgets, self.rows, self.items, self.current = {}, {}, [], None
@@ -475,7 +474,9 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
                 if time.monotonic()-batch_started>=.012:self.rendering=False;yield;self.rendering=True;batch_started=time.monotonic()
                 continue
             row = self.g.gtk_list_box_row_new()
-            if self.view!='drafts':self.g.gtk_style_context_add_class(self.g.gtk_widget_get_style_context(row),b'mail-item-row')
+            context=self.g.gtk_widget_get_style_context(row)
+            self.g.gtk_style_context_add_class(context,b'draft-item-row' if self.view=='drafts' else b'mail-item-row')
+            if self.view!='drafts' and not item['seen']:self.g.gtk_style_context_add_class(context,b'unread')
             self.g.gtk_widget_set_size_request(row,-1,presentation['row_height'])
             box = self.g.gtk_box_new(1, 1)
             identity = ('job:' if self.view == 'drafts' else '') + item['id']
@@ -490,7 +491,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
                 suffix = ((_tr(' · ☆ 优先') if item['priority'] else '') + (_tr(' · 置顶') if item['pinned'] else '')) if presentation['labels_system'] else ''
                 labels=labels_by_id.get(identity,[])
                 suffix+=('  ['+_join_ui(' · ',(labels))+']') if labels else ''
-                texts = [((item.get('sender_name') or item['sender']) + ' · ' + datetime.fromtimestamp(item['timestamp']).strftime('%m-%d %H:%M'), 'mail-sender'), ((item['subject'] or _tr('(无主题)'))+suffix+(' · ◉' if item.get('receipts') else ''), 'mail-subject'), (item['preview'], 'mail-preview')]
+                texts = [(item.get('sender_name') or item['sender'], 'mail-sender'), ((item['subject'] or _tr('(无主题)'))+suffix+(' · ◉' if item.get('receipts') else ''), 'mail-subject'), (item['preview'], 'mail-preview')]
             if not presentation['preview_lines']:texts=[pair for pair in texts if pair[1]!='mail-preview']
             for text, css in texts:
                 # Fold CRLF, tabs and Unicode separators only in the list; keep original mail intact.
@@ -504,9 +505,12 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
                 self.g.gtk_label_set_ellipsize(label, 3)
                 self.g.gtk_label_set_max_width_chars(label, 45)
                 self.g.gtk_style_context_add_class(self.g.gtk_widget_get_style_context(label), css.encode())
+                if css=='mail-sender' and self.view!='drafts':
+                    from .mail_list_visuals import mail_heading
+                    label,self.row_status[identity]=mail_heading(self.g,label,item)
                 self.g.gtk_box_pack_start(box, label, 0, 1, 0)
             if self.view!='drafts':
-                horizontal=self.g.gtk_box_new(0,2);self.g.gtk_widget_set_margin_start(box,3)
+                horizontal=self.g.gtk_box_new(0,2);self.g.gtk_widget_set_margin_start(box,8)
                 avatar=self.g.gtk_label_new(((item.get('sender_name') or item['sender'])[:1].upper()).encode())
                 self.g.gtk_style_context_add_class(self.g.gtk_widget_get_style_context(avatar),b'mail-avatar')
                 self.apply_avatar(avatar,item['sender'],item['account'],avatar_state)
@@ -516,15 +520,12 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
                 self.g.gtk_widget_set_no_show_all(avatar,not show_avatar)
                 self.g.gtk_widget_set_visible(avatar,show_avatar)
                 self.g.gtk_box_pack_start(horizontal,self.row_actions(identity,item),0,0,0)
-                from .mail_list_visuals import avatar_bubble,row_markers
+                from .mail_list_visuals import avatar_bubble
                 avatar_host,badge=avatar_bubble(self.g,avatar,item.get('history_count',1),title=_tr('历史会话 · ')+str(item.get('history_count',1))+_tr(' 封邮件'))
                 self.row_history_badges[identity]=badge
                 self.g.gtk_widget_set_no_show_all(avatar_host,not show_avatar);self.g.gtk_widget_set_visible(avatar_host,show_avatar)
                 self.g.gtk_box_pack_start(horizontal,avatar_host,0,0,0)
                 self.g.gtk_box_pack_start(horizontal,box,1,1,0)
-                markers,self.row_status[identity]=row_markers(self.g,item)
-                if self.row_status[identity]:self.g.gtk_box_pack_start(horizontal,markers,0,0,0)
-                else:self.g.gtk_widget_destroy(markers)
                 if presentation['labels_list']:
                     labels=labels_by_id.get(identity,[])
                     if labels:self.g.gtk_widget_set_tooltip_text(box,(_tr('标签：')+_join_ui(' · ',(labels))).encode())

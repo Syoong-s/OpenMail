@@ -200,8 +200,9 @@ class Scenario:
     # Function: Save the GTK sidebar rendering even when Windows drawable capture returns black.
     # Method: Complete pending allocations and check a Cairo scanline before saving the native controls.
     # ==========================================
-    def snapshot(self,name):
+    def snapshot(self,name,window=None):
         from maildesk.platform_native import load_library
+        window=window or self.app.window
         cairo=load_library('cairo');g=self.app.g;pointer=C.c_void_p;integer=C.c_int
         signatures={'cairo_image_surface_create':(pointer,integer,integer,integer),'cairo_create':(pointer,pointer),
                     'cairo_surface_flush':(None,pointer),'cairo_image_surface_get_data':(pointer,pointer),
@@ -209,12 +210,12 @@ class Scenario:
                     'cairo_surface_write_to_png':(integer,pointer,C.c_char_p),'cairo_destroy':(None,pointer),'cairo_surface_destroy':(None,pointer)}
         for key,value in signatures.items():function=getattr(cairo,key);function.restype=value[0];function.argtypes=value[1:]
         resize=g.libs['gtk'].gtk_container_check_resize;resize.restype=None;resize.argtypes=[pointer]
-        resize(self.app.window)
+        resize(window)
         draw=g.libs['gtk'].gtk_widget_draw;draw.restype=None;draw.argtypes=[pointer,pointer]
-        height=g.gtk_widget_get_allocated_height(self.app.window)
-        surface=cairo.cairo_image_surface_create(0,g.gtk_widget_get_allocated_width(self.app.window),height);context=cairo.cairo_create(surface)
+        height=g.gtk_widget_get_allocated_height(window)
+        surface=cairo.cairo_image_surface_create(0,g.gtk_widget_get_allocated_width(window),height);context=cairo.cairo_create(surface)
         try:
-            draw(self.app.window,context)
+            draw(window,context)
             cairo.cairo_surface_flush(surface)
             data=cairo.cairo_image_surface_get_data(surface)
             stride=cairo.cairo_image_surface_get_stride(surface)
@@ -235,8 +236,13 @@ def main(scenario_type=Scenario):
     if os.name=='nt':os.environ.setdefault('TELEMAIL_WINDOWS_RUNTIME',str(Path(sys.executable).resolve().parent.parent))
     with tempfile.TemporaryDirectory(prefix='telemail-responsive-') as temporary:
         root=Path(temporary)
-        for key in ('APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME'):
+        for key in ('APPDATA','LOCALAPPDATA','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','HOME'):
             (root/key).mkdir();os.environ[key]=str(root/key)
+        if os.name=='nt':
+            os.environ['USERPROFILE']=os.environ['HOME']
+            for key,child in (('LOCALAPPDATA','Local'),('APPDATA','Roaming')):
+                location=root/'HOME'/'AppData'/child
+                location.mkdir(parents=True);os.environ[key]=str(location)
         from maildesk.desktop import DesktopApp
         from maildesk.gtk_native import GtkNative
         fonts=GtkNative.fonts

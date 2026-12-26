@@ -85,7 +85,9 @@ class NativeChoice:
                 detail=g.gtk_label_new(description.encode());g.gtk_label_set_xalign(detail,0);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(detail),b'choice-description');g.gtk_box_pack_start(labels,detail,0,1,0)
             check=g.gtk_label_new(('✓' if selected==identity else '').encode());g.gtk_widget_set_size_request(check,16,-1);g.gtk_box_pack_start(line,check,0,0,0)
             g.connect(button,'clicked',lambda *unused,value=identity:self.select(value),group=self.group+'-options');g.gtk_box_pack_start(self.menu,button,0,1,0)
-            if selected==identity:focus=button
+            if selected==identity:
+                focus=button
+                g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),b'active')
         g.gtk_widget_show_all(self.menu)
         if focus:g.gtk_widget_grab_focus(focus)
         state=g.surfaces.states.get(self.popup)

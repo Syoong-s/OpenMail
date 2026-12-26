@@ -14,9 +14,9 @@ from .local_mail import LOCAL_ACCOUNT
 
 # ==========================================
 # Function: Build safe native form markup from trusted field definitions.
-# Method: Escape labels and choose explicit GtkEntry, ComboBoxText or TextView widgets.
+# Method: Escape fields and optionally return a compact section for an existing form with its own note.
 # ==========================================
-def form_xml(fields):
+def form_xml(fields,*,section=None):
     rows = []
     for key, title, kind, options in fields:
         if kind == 'combo':
@@ -37,7 +37,9 @@ def form_xml(fields):
             extra = '<property name="visibility">False</property><property name="input-purpose">password</property>' if kind == 'secret' else ''
             widget = f'<object class="GtkEntry" id="{key}">{extra}</object>'
         rows.append(f'<child><object class="GtkBox"><property name="spacing">12</property><child><object class="GtkLabel"><property name="label" translatable="no">{escape(title)}</property><property name="width-request">105</property><property name="xalign">0</property></object><packing><property name="expand">False</property></packing></child><child>{widget}<packing><property name="expand">True</property><property name="fill">True</property></packing></child></object></child>')
-    return '<interface><object class="GtkBox" id="form"><property name="orientation">vertical</property><property name="spacing">10</property><property name="margin">20</property>' + ''.join(rows) + '<child><object class="GtkLabel" id="note"><property name="wrap">True</property><property name="xalign">0</property><style><class name="muted"/></style></object></child></object></interface>'
+    if section:
+        return f'<object class="GtkBox" id="{section}"><property name="orientation">vertical</property><property name="spacing">10</property><property name="margin">3</property>' + ''.join(rows) + '</object>'
+    return '<interface><object class="GtkBox" id="form"><property name="orientation">vertical</property><property name="spacing">10</property><property name="margin">20</property>' + ''.join(rows) + '<child><object class="GtkLabel" id="note"><property name="wrap">True</property><property name="wrap-mode">word-char</property><property name="max-width-chars">72</property><property name="xalign">0</property><style><class name="muted"/></style></object></child></object></interface>'
 
 # ==========================================
 # Function: Arrange generic editors as rounded groups within one same-app card.
@@ -138,13 +140,17 @@ class Form:
     # Function: Add a native response button.
     # Method: Let GtkDialog emit response signals for pointer and keyboard activation.
     # ==========================================
-    def button(self, title, response):
+    def button(self, title, response, *, destructive=False):
         if self.embedded:
             button=self.g.gtk_button_new_with_label(title.encode())
             self.g.connect(button,'clicked',lambda *unused:self.response(self.window,response,None),group=self.group)
             self.g.gtk_container_add(self.action_area,button)
-            return button
-        return self.g.gtk_dialog_add_button(self.window, title.encode(), response)
+        else:
+            button=self.g.gtk_dialog_add_button(self.window, title.encode(), response)
+        if destructive or response==1:
+            role=b'destructive-action' if destructive else b'suggested-action'
+            self.g.gtk_style_context_add_class(self.g.gtk_widget_get_style_context(button),role)
+        return button
 
     # ==========================================
     # Function: Release form widgets and callback trampolines safely.

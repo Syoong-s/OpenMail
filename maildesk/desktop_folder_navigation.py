@@ -45,6 +45,7 @@ class FolderNavigationUI:
     def folder_menu_button(self,host,popup,title,icon,callback,enabled=True,submenu=False,header=False):
         g=self.g;button=g.gtk_menu_button_new() if submenu is True else g.gtk_button_new();g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),b'popover-action');g.gtk_widget_set_tooltip_text(button,title.encode());g.gtk_widget_set_sensitive(button,enabled)
         line=g.gtk_box_new(0,9);g.gtk_container_add(button,line);g.gtk_box_pack_start(line,g.image_file(ICONS/(icon+'.svg'),15),0,0,0);label=g.gtk_label_new(title.encode());g.gtk_label_set_xalign(label,0);g.gtk_label_set_ellipsize(label,3);g.gtk_label_set_max_width_chars(label,24);g.gtk_box_pack_start(line,label,1,1,0)
+        if icon=='spark-layout-trash':g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),b'destructive-action')
         if submenu:g.gtk_box_pack_start(line,g.image_file(ICONS/'action-next.svg',12),0,0,0)
         group=('folder-popup-header-' if header else 'folder-popup-actions-')+str(popup);self.folder_popup_groups.add(group)
         if submenu is True:
@@ -117,8 +118,12 @@ class FolderNavigationUI:
     def folder_color_menu(self,host,popup,row):
         self.clear_folder_popup(host,popup)
         for color,title in [('', _tr('默认')),('blue',_tr('蓝色')),('purple',_tr('紫色')),('green',_tr('绿色')),('orange',_tr('橙色')),('red',_tr('红色'))]:
-            button=self.folder_menu_button(host,popup,('✓ ' if row['color']==color else '')+title,'folder-color',lambda c=color:self.folder_option(row,popup,color=c))
-            if color:self.g.gtk_style_context_add_class(self.g.gtk_widget_get_style_context(button),('folder-'+color).encode())
+            button=self.folder_menu_button(host,popup,title,'folder-swatch' if color else 'folder-color',lambda c=color:self.folder_option(row,popup,color=c))
+            g=self.g;context=g.gtk_widget_get_style_context(button)
+            if color:g.gtk_style_context_add_class(context,('folder-'+color).encode())
+            if row['color']==color:
+                g.gtk_style_context_add_class(context,b'active')
+                g.gtk_box_pack_start(g.gtk_bin_get_child(button),g.image_file(ICONS/'spark-layout-done.svg',14),0,0,0)
         self.g.gtk_widget_show_all(host)
 
     # ==========================================

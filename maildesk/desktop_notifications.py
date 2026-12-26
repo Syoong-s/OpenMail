@@ -56,6 +56,7 @@ class NotificationCards:
         if len(self.cards)>=3:self.dismiss(self.cards[0]['id'],hide_empty=False)
         self.sequence+=1;identity=self.sequence;g=self.g;group='notification-card-'+str(identity);card=g.gtk_box_new(1,9);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(card),b'notification-card');g.gtk_widget_set_size_request(card,354,-1);header=g.gtk_box_new(0,9);g.gtk_box_pack_start(card,header,0,1,0)
         g.gtk_box_pack_start(header,g.image_file(Path(__file__).parent/'desktop_assets/icon.svg',22),0,0,0);brand=g.gtk_label_new('TeleMail'.encode());g.gtk_style_context_add_class(g.gtk_widget_get_style_context(brand),b'notification-brand');g.gtk_box_pack_start(header,brand,1,1,0)
+        g.gtk_label_set_xalign(brand,0)
         stamp=g.gtk_label_new(time.strftime('%H:%M').encode());g.gtk_style_context_add_class(g.gtk_widget_get_style_context(stamp),b'muted');g.gtk_box_pack_start(header,stamp,0,0,0)
         from .ui_actions import icon_action
         close=icon_action(g,g.gtk_button_new(),_tr('关闭通知'),'composer-close',14);g.gtk_box_pack_start(header,close,0,0,0);g.connect(close,'clicked',lambda *unused:self.dismiss(identity),group=group)

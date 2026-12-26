@@ -109,7 +109,7 @@ def settings_dialog(app, initial='general', contact=None):
     PAGE_FIELDS['storage']=[field[0] for field in STORAGE_FIELDS]
     fields=[(key,title,'switch' if kind=='check' else kind,options) for key,title,kind,options in fields]
     PAGE_FIELDS['appearance']=['interface_language','theme']+[item[0] for item in APPEARANCE_FIELDS]+['layout_mode','mail_list_preview','email_preview_lines','avatars_mode','account_colors_enabled','motion']
-    form=Form(app,_tr('TeleMail · 设置'),fields,1050,layout=settings_xml(fields))
+    form=Form(app,_tr('设置'),fields,1050,layout=settings_xml(fields))
     from .ui_actions import icon_action
     app.settings_form=form;form.page_buttons={};form.account_buttons={}
     from .settings_conversations import ConversationFolderSettings
@@ -139,6 +139,23 @@ def settings_dialog(app, initial='general', contact=None):
     if not tray_available:
         form.value('close_to_tray',False);g.gtk_widget_set_sensitive(form.fields['close_to_tray'][0],0)
     stack=g.object(form.builder,'settings_stack')
+    sidebar=g.object(form.builder,'settings_sidebar')
+    scroll=g.object(form.builder,'settings_sidebar_scroll')
+
+    # ==========================================
+    # Function: Keep the selected page visible at large font sizes and in short windows.
+    # Method: Reveal only the active row with the native adjustment, retaining deliberate user scrolling.
+    # ==========================================
+    def reveal_page(*unused):
+        active=g.gtk_stack_get_visible_child_name(stack)
+        if not active:return
+        button=g.object(form.builder,'settings_nav_'+active.decode())
+        x,y=C.c_int(),C.c_int()
+        height=g.gtk_widget_get_allocated_height(button)
+        if height>1 and g.gtk_widget_translate_coordinates(button,sidebar,0,0,C.byref(x),C.byref(y)):
+            adjustment=g.gtk_scrolled_window_get_vadjustment(scroll)
+            g.gtk_adjustment_clamp_page(adjustment,y.value-3,y.value+height+3)
+
     # ==========================================
     # Function: Keep original line-icon navigation synchronized with the active settings page.
     # Method: Route section buttons to GtkStack and apply selected-state color to one button.
@@ -153,15 +170,19 @@ def settings_dialog(app, initial='general', contact=None):
         for key,_ in PAGES:
             context=g.gtk_widget_get_style_context(g.object(form.builder,'settings_nav_'+key))
             (g.gtk_style_context_add_class if active==key else g.gtk_style_context_remove_class)(context,b'active')
+        reveal_page()
+    from .settings_appearance import ICONS
     for key,_ in PAGES:
+        g.gtk_box_pack_start(g.object(form.builder,'settings_icon_'+key),g.image_file(ICONS/('settings-'+key+'.svg'),18),0,0,0)
         g.connect(g.object(form.builder,'settings_nav_'+key),'clicked',lambda *unused,page=key:g.gtk_stack_set_visible_child_name(stack,page.encode()),group=form.group)
     g.connect(stack,'notify::visible-child-name',nav_changed,count=3,group=form.group)
+    g.connect(scroll,'size-allocate',reveal_page,count=3,group=form.group)
     g.connect(stack,'size-allocate',lambda *unused:g.gtk_widget_queue_draw(stack),count=3,group=form.group)
     nav_changed()
     signatures=dict(store.preference('account_signatures',{}));current_signature=['default']
     g.label(form.note,_tr('设置仅保存在此客户端。账号、通讯录开关和过滤器操作立即生效；其他选项点击“保存”后生效。'))
     form.button(_tr('取消'),-6)
-    save=form.button(_tr('保存'),1);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(save),b'suggested-action')
+    form.button(_tr('保存'),1)
 
     # ==========================================
     # Function: Add a settings action with dialog-owned signal lifetime.
@@ -169,7 +190,6 @@ def settings_dialog(app, initial='general', contact=None):
     # ==========================================
     def action(page,key,title,callback):
         button=g.gtk_button_new();form.page_buttons[key]=button
-        from .settings_appearance import ICONS
         content=g.gtk_box_new(0,10);g.gtk_container_add(button,content);g.gtk_box_pack_start(content,g.image_file(ICONS/('settings-'+page+'.svg'),16),0,0,0)
         label=g.gtk_label_new(title.encode());g.gtk_label_set_xalign(label,0);g.gtk_box_pack_start(content,label,1,1,0);g.gtk_box_pack_start(content,g.image_file(ICONS/'action-next.svg',12),0,0,0);g.gtk_widget_set_tooltip_text(button,title.encode());g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),b'settings-link')
         g.connect(button,'clicked',lambda *unused:app.run_action(callback),group=form.group)
@@ -187,24 +207,40 @@ def settings_dialog(app, initial='general', contact=None):
         configured=list(app.profile.accounts()) if not app.profile.demo else []
         if not configured:
             text=_tr('演示邮箱 · 真实账号请在普通窗口管理') if app.profile.demo else _tr('尚未添加邮箱。添加后将在这里显示连接和登录状态。')
-            g.gtk_box_pack_start(host,g.gtk_label_new(text.encode()),0,1,4)
+            empty=g.gtk_label_new(text.encode())
+            g.gtk_label_set_line_wrap(empty,1);g.gtk_label_set_xalign(empty,0)
+            g.gtk_box_pack_start(host,empty,0,1,4)
         for account in configured:
             paused=store.preference('paused_accounts',[]);status=app.service.status['accounts'].get(account.id,{})
             state=_tr('同步已暂停') if account.id in paused else _tr('已连接') if status.get('ok') else _tr('同步失败') if status else _tr('尚未连接')
             card=g.gtk_box_new(1,7);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(card),b'account-card')
-            caption=(account.title or account.email)+'\n'+account.email+' · '+state+' · '+app.profile.credential_state(account)
+            caption=(account.email+' · ' if account.title else '')+state+' · '+app.profile.credential_state(account)
             if account.id in app.profile.credential_errors:caption+='\n'+app.profile.credential_errors[account.id]
             label=g.gtk_label_new(caption.encode());g.gtk_label_set_xalign(label,0);g.gtk_label_set_line_wrap(label,1)
             form.account_labels[account.id]=label
-            account_header=g.gtk_box_new(0,12);g.gtk_box_pack_start(account_header,label,1,1,0);g.gtk_box_pack_start(account_header,app.account_color_button(account.id,group='settings-accounts'),0,0,0);g.gtk_box_pack_start(card,account_header,0,1,3);buttons=g.gtk_box_new(0,5)
+            g.gtk_style_context_add_class(g.gtk_widget_get_style_context(label),b'muted')
+            account_header=g.gtk_box_new(0,12)
+            title=g.gtk_label_new((account.title or account.email).encode())
+            g.gtk_label_set_xalign(title,0);g.gtk_label_set_ellipsize(title,3)
+            g.gtk_widget_set_tooltip_text(title,account.email.encode())
+            g.gtk_style_context_add_class(g.gtk_widget_get_style_context(title),b'account-name')
+            g.gtk_box_pack_start(account_header,title,1,1,0)
+            g.gtk_box_pack_start(account_header,app.account_color_button(account.id,group='settings-accounts'),0,0,0)
+            g.gtk_box_pack_start(card,account_header,0,1,0);g.gtk_box_pack_start(card,label,0,1,0)
+            buttons=g.gtk_flow_box_new()
+            g.gtk_style_context_add_class(g.gtk_widget_get_style_context(buttons),b'account-operations')
+            g.gtk_flow_box_set_selection_mode(buttons,0)
+            g.gtk_flow_box_set_min_children_per_line(buttons,1)
+            g.gtk_flow_box_set_max_children_per_line(buttons,5)
+            g.gtk_flow_box_set_column_spacing(buttons,6);g.gtk_flow_box_set_row_spacing(buttons,6)
             operations=[('edit',_tr('编辑服务器'),lambda a=account:edit_account(a.id)),
                 ('login',_tr('更新登录'),lambda a=account:login(a)),('pause',_tr('恢复同步') if account.id in paused else _tr('暂停同步'),lambda a=account:pause(a)),
                 ('forget',_tr('忘记凭据'),lambda a=account:forget(a)),('remove',_tr('移除账号'),lambda a=account:remove(a))]
             for key,title,callback in operations:
                 button=g.gtk_button_new_with_label(title.encode());form.account_buttons[(account.id,key)]=button
-                icon_action(g,button,title,{'edit':'folder-edit','login':'settings-privacy','pause':'spark-layout-sync','forget':'settings-privacy','remove':'spark-layout-trash'}[key])
+                if key in ('forget','remove'):g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),b'destructive-action')
                 g.connect(button,'clicked',lambda *unused,fn=callback:app.run_action(fn),group='settings-accounts')
-                g.gtk_box_pack_start(buttons,button,0,1,0)
+                g.gtk_container_add(buttons,button)
             g.gtk_box_pack_start(card,buttons,0,1,0);g.gtk_box_pack_start(host,card,0,1,6)
         action('accounts','add_account',_tr('＋ 添加邮箱账号'),lambda:edit_account('new'))
         g.gtk_widget_show_all(host)
@@ -224,7 +260,7 @@ def settings_dialog(app, initial='general', contact=None):
             if not label:continue
             status=app.service.status['accounts'].get(account.id,{})
             state=_tr('同步已暂停') if account.id in paused else _tr('已连接') if status.get('ok') else _tr('同步失败') if status else _tr('正在连接')
-            caption=(account.title or account.email)+'\n'+account.email+' · '+state+' · '+app.profile.credential_state(account)
+            caption=(account.email+' · ' if account.title else '')+state+' · '+app.profile.credential_state(account)
             if account.id in app.profile.credential_errors:caption+='\n'+app.profile.credential_errors[account.id]
             g.label(label,caption)
         return 1
@@ -258,6 +294,13 @@ def settings_dialog(app, initial='general', contact=None):
     # Method: Clear the vault/session and refresh credential status while retaining mail.
     # ==========================================
     def forget(account):
+        confirm=Form(app,_tr('忘记凭据'),[],520)
+        confirm.button(_tr('取消'),-6);confirm.button(_tr('忘记凭据'),1,destructive=True)
+        g.label(confirm.note,_tr('忘记 {0} 的本机登录凭据？已下载的邮件会保留，下次连接需要重新登录。').format(account.email))
+        g.gtk_widget_show_all(confirm.window)
+        try:response=g.gtk_dialog_run(confirm.window)
+        finally:confirm.close()
+        if response!=1:return
         app.profile.forget_credential(account);render_accounts();app.message(_tr('已忘记本机凭据；下载的邮件保留'))
 
     # ==========================================
@@ -265,7 +308,7 @@ def settings_dialog(app, initial='general', contact=None):
     # Method: Preserve downloaded mail and stop pending delivery through the absent account.
     # ==========================================
     def remove(account):
-        confirm=Form(app,_tr('移除账号'),[],520);confirm.button(_tr('取消'),-6);confirm.button(_tr('移除账号'),1)
+        confirm=Form(app,_tr('移除账号'),[],520);confirm.button(_tr('取消'),-6);confirm.button(_tr('移除账号'),1,destructive=True)
         g.label(confirm.note,_tr('移除 ')+account.email+_tr(' 的连接和保存凭据。已下载邮件和本地草稿保留。'))
         g.gtk_widget_show_all(confirm.window);response=g.gtk_dialog_run(confirm.window);confirm.close()
         if response==1:
@@ -338,10 +381,9 @@ def settings_dialog(app, initial='general', contact=None):
     g.label(g.object(form.builder,'note_reading'),_tr('附件收纳在正文底部的一行入口，点击展开。图片保留在正文原位置。HTML/Markdown 使用阅读字号；PDF 保持原始排版。'))
     g.label(g.object(form.builder,'note_general'),_tr('远程图片默认阻止，开启后发件人服务器可获知加载请求；脚本与本地文件仍被阻止。完整 MIME 已随邮件同步，自动缓存将附件另存到本机私有目录，不再次联网。')+(_tr('当前桌面没有可恢复的系统托盘，因此已禁用关闭到托盘。') if not tray_available else _tr('托盘右键可恢复或明确退出。'))+(_tr('开机启动仅为当前 Windows 用户注册；无需 WSL。') if os.name=='nt' else _tr('开机启动遵循 Linux 桌面会话，WSLg 不会代替 Windows 启动 WSL。')))
     g.label(g.object(form.builder,'note_appearance'),_tr('全屏视图在邮件列表和邮件串之间切换；分屏同时显示两栏；收件箱切换保留选中邮件。全屏紧凑/展开及分屏正文行数分别生效。标签选项控制本地标签和系统文件夹标识，不同步 Gmail 标签。'))
-    g.label(g.object(form.builder,'note_shortcuts'),_tr('Ctrl+N 写邮件\nCtrl+F 搜索\nCtrl+R 回复\nCtrl+Shift+R 全部回复\nCtrl+A 多选时全选\nEsc 返回邮件 / 退出多选\nCtrl+, 打开设置'))
+    from .settings_appearance import settings_reference
+    settings_reference(form)
     g.label(g.object(form.builder,'note_privacy'),(_tr('邮件、草稿、设置均在本机。远程图片默认阻止，邮件脚本始终禁用。密码使用 Windows DPAPI 当前用户保护，并与账号设置绑定；同一 Windows 用户的进程仍可读取。取消默认记住只影响未来登录；已有凭据在账号页逐个忘记。') if os.name=='nt' else _tr('邮件、草稿、设置均在本机。远程图片与脚本默认阻止。密码使用 AES-256-GCM 加密，设备密钥以 0600 权限单独保存；同一 Linux 用户或 root 可访问密钥。取消默认记住只影响未来登录；已有凭据在账号页逐个忘记。')))
-    from . import __version__
-    g.label(g.object(form.builder,'note_about'),'TeleMail '+__version__+('\nWindows 11 x64 · GTK / WebView2 / PDF.js' if os.name=='nt' else '\nLinux amd64 · GTK / WebKitGTK / PDF.js')+_tr('\n本地邮件客户端，无应用云端服务。'))
     g.gtk_widget_show_all(form.window)
     g.gtk_stack_set_visible_child_name(g.object(form.builder,'settings_stack'),initial.encode())
     status_callback=C.CFUNCTYPE(C.c_int,C.c_void_p)(refresh_status)
@@ -414,7 +456,7 @@ def template_settings(app, selected_id='new'):
     rows={row['id']:row for row in app.service.store.templates()}
     fields=[('template',_tr('模板'),'combo',[('new',_tr('新模板'))]+[(key,row['name']) for key,row in rows.items()]),
         ('name',_tr('模板名称'),'text',[]),('subject',_tr('邮件主题'),'text',[]),('body',_tr('内容'),'body',[])]
-    form=Form(app,_tr('邮件模板'),fields,700);form.button(_tr('关闭'),-6);form.button(_tr('删除'),2);form.button(_tr('保存'),1)
+    form=Form(app,_tr('邮件模板'),fields,700);form.button(_tr('关闭'),-6);form.button(_tr('删除'),2,destructive=True);form.button(_tr('保存'),1)
     # ==========================================
     # Function: Populate the selected stored template in plain native fields.
     # Method: Load only after selection; saved templates remain unchanged until Save.

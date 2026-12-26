@@ -123,6 +123,8 @@ class MailUpdatesUI:
                 else:
                     buttons=self.quick_buttons.get(identity,{})
                     if buttons and incoming[identity].get('seen')!=old[identity].get('seen'):
+                        context=self.g.gtk_widget_get_style_context(row)
+                        (self.g.gtk_style_context_remove_class if incoming[identity]['seen'] else self.g.gtk_style_context_add_class)(context,b'unread')
                         self.update_quick_buttons(identity,incoming[identity])
             self.items=list(rows);self.total=projection['total']
             if self.focus_group:

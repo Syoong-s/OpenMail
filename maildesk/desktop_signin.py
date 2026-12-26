@@ -12,25 +12,6 @@ from .config import Account
 from .credentials import identity, session_secret
 from .desktop_forms import Form,form_xml
 
-CSS=b'''
-.signin-dialog { background:#181b23; color:#e9edf5; }
-.signin-shell { padding:8px; }
-.signin-title { font-size:24px; font-weight:700; }
-.signin-subtitle { color:#a3adbd; font-size:13px; }
-.signin-card { background:#242936; border:1px solid #333b4a; border-radius:14px; padding:18px; }
-.signin-card:hover { background:#30384a; border-color:#649bff; }
-.signin-card.signin-selected { background:#253a59; border-color:#6eacff; }
-.signin-card label { font-size:15px; }
-.signin-dialog entry { border-radius:8px; min-height:30px; background:#232834; color:#f0f3fa; }
-.signin-dialog button { border-radius:9px; min-height:28px; }
-.signin-dialog .suggested-action { background:#4387f4; color:white; border:0; }
-.signin-verified { color:#7bc9a0; font-weight:600; }
-.signin-status { padding:10px; border-radius:10px; background:#222834; }
-.signin-dialog.light { background:#f6f8fc; color:#202938; }
-.signin-dialog.light entry { background:white; color:#202938; }
-.signin-dialog.light .signin-card, .signin-dialog.light .signin-status { background:#e9eef7; color:#202938; }
-'''
-
 # ==========================================
 # Function: Produce the wizard's native provider and state pages.
 # Method: Build GtkStack children with compact cards, real entries and progress rows.
@@ -41,18 +22,22 @@ def signin_xml(fields):
     for key,title,subtitle in [('gmail','Gmail',_tr('使用 Google 浏览器安全登录')),('outlook','Outlook / Hotmail',_tr('Microsoft 个人邮箱')),
                                 ('microsoft365','Microsoft 365',_tr('工作或学校邮箱')),('other',_tr('其他邮箱'),_tr('IMAP / SMTP · 密码或授权码'))]:
         mark={'gmail':'G','outlook':'O','microsoft365':'M','other':'@'}[key]
-        rows+=f'''<child><object class="GtkButton" id="provider_{key}"><style><class name="signin-card"/></style><child><object class="GtkBox"><property name="spacing">16</property><child><object class="GtkLabel"><property name="label">{mark}</property><property name="width-request">32</property><style><class name="signin-title"/></style></object></child><child><object class="GtkBox"><property name="orientation">vertical</property><property name="spacing">5</property><child><object class="GtkLabel"><property name="label">{escape(title)}</property><property name="xalign">0</property></object></child><child><object class="GtkLabel"><property name="label">{escape(subtitle)}</property><property name="xalign">0</property><style><class name="signin-subtitle"/></style></object></child></object></child><child><object class="GtkImage"><property name="icon-name">go-next-symbolic</property><property name="halign">end</property><property name="hexpand">True</property></object></child></object></child></object></child>'''
+        rows+=f'''<child><object class="GtkButton" id="provider_{key}"><style><class name="signin-card"/></style><child><object class="GtkBox"><property name="spacing">16</property><child><object class="GtkLabel"><property name="label">{mark}</property><property name="valign">center</property><style><class name="provider-mark"/><class name="provider-{key}"/></style></object></child><child><object class="GtkBox"><property name="orientation">vertical</property><property name="spacing">5</property><child><object class="GtkLabel"><property name="label">{escape(title)}</property><property name="xalign">0</property></object></child><child><object class="GtkLabel"><property name="label">{escape(subtitle)}</property><property name="wrap">True</property><property name="xalign">0</property><style><class name="signin-subtitle"/></style></object></child></object></child><child><object class="GtkImage"><property name="icon-name">go-next-symbolic</property><property name="halign">end</property><property name="hexpand">True</property></object></child></object></child></object></child>'''
     # Separate identity fields from server and OAuth configuration without nesting a body editor.
     basic=[item for item in fields if item[0] in ('email','title','display_name','method','secret','remember')]
     advanced=[item for item in fields if item[0] not in {item[0] for item in basic}]
-    basic_xml=form_xml(basic).removeprefix('<interface>').removesuffix('</interface>').replace('id="form"','id="basic_fields"').replace('id="note"','id="identity_note"')
-    advanced_xml=form_xml(advanced).removeprefix('<interface>').removesuffix('</interface>').replace('id="form"','id="advanced_fields"').replace('id="note"','id="advanced_note"')
+    basic_xml=form_xml(basic,section='basic_fields')
+    advanced_xml=form_xml(advanced,section='advanced_fields')
     return '''<interface><object class="GtkBox" id="form"><property name="orientation">vertical</property><property name="spacing">14</property><property name="margin">22</property><style><class name="signin-shell"/></style>
       <child><object class="GtkLabel" id="heading"><property name="label">连接你的邮箱</property><property name="xalign">0</property><style><class name="signin-title"/></style></object></child>
       <child><object class="GtkLabel" id="subtitle"><property name="label">选择服务商，在提供商确认授权后连接收件与发件服务。</property><property name="wrap">True</property><property name="xalign">0</property><style><class name="signin-subtitle"/></style></object></child>
       <child><object class="GtkStack" id="signin_stack"><property name="transition-type">slide-left-right</property><property name="transition-duration">180</property><property name="homogeneous">False</property>
         <child><object class="GtkBox" id="providers"><property name="orientation">vertical</property><property name="spacing">10</property>'''+rows+'''</object><packing><property name="name">providers</property></packing></child>
-        <child><object class="GtkScrolledWindow"><property name="height-request">420</property><property name="hscrollbar-policy">never</property><child><object class="GtkBox"><property name="orientation">vertical</property><property name="spacing">6</property>'''+'<child>'+basic_xml+'</child>'+'''<child><object class="GtkLabel" id="method_note"><property name="wrap">True</property><property name="xalign">0</property><property name="margin">8</property><style><class name="signin-subtitle"/></style></object></child>
+        <child><object class="GtkScrolledWindow" id="details_scroll">
+          <property name="overlay-scrolling">False</property><property name="hscrollbar-policy">never</property>
+          <property name="propagate-natural-height">True</property><property name="max-content-height">468</property>
+          <property name="min-content-height">246</property>
+          <child><object class="GtkBox"><property name="orientation">vertical</property><property name="spacing">10</property>'''+'<child>'+basic_xml+'</child>'+'''<child><object class="GtkLabel" id="method_note"><property name="wrap">True</property><property name="xalign">0</property><style><class name="signin-subtitle"/></style></object></child>
         <child><object class="GtkBox" id="oauth_configuration"><property name="orientation">vertical</property><property name="spacing">6</property><child><object class="GtkLabel"><property name="label">浏览器登录应用配置</property><property name="xalign">0</property></object></child><child><object class="GtkLabel" id="oauth_note"><property name="wrap">True</property><property name="xalign">0</property><style><class name="signin-subtitle"/></style></object></child><child><object class="GtkButton" id="import_google"><property name="label">导入 Google 桌面客户端 JSON…</property></object></child></object></child>
         <child><object class="GtkExpander" id="advanced"><property name="label">高级设置 · 服务器与 OAuth Client ID</property><child>'''+advanced_xml+'''</child></object></child></object></child></object><packing><property name="name">details</property></packing></child>
         <child><object class="GtkBox" id="checking"><property name="orientation">vertical</property><property name="spacing">16</property><property name="margin-top">24</property><property name="margin-bottom">24</property><child><object class="GtkSpinner" id="spinner"><property name="height-request">36</property></object></child><child><object class="GtkLabel" id="browser_status"><property name="label">准备安全连接</property><property name="wrap">True</property></object></child><child><object class="GtkLabel" id="imap_status"><property name="label">○  收件服务 · 等待验证</property><style><class name="signin-status"/></style></object></child><child><object class="GtkLabel" id="smtp_status"><property name="label">○  发件服务 · 等待验证</property><style><class name="signin-status"/></style></object></child></object><packing><property name="name">checking</property></packing></child>
@@ -81,14 +66,12 @@ class SignInWizard(Form):
                 ('smtp_security',_tr('SMTP 加密'),'combo',[('ssl','SSL / TLS'),('starttls','STARTTLS')]),
                 ('folders',_tr('同步文件夹'),'text',[]),('sent_folder',_tr('已发送文件夹'),'text',[]),
                 ('client_id','OAuth Client ID','text',[]),('client_secret',_tr('Google 客户端密钥'),'secret',[])]
-        super().__init__(app,_tr('添加邮箱 · TeleMail'),fields,620,layout=signin_xml(fields))
+        title=_tr('编辑服务器') if account and allow_metadata else _tr('更新登录') if account else _tr('添加邮箱 · TeleMail')
+        super().__init__(app,title,fields,620,layout=signin_xml(fields))
         self.stack=self.g.object(self.builder,'signin_stack')
         self.back_button=self.button(_tr('返回'),2);self.cancel_button=self.button(_tr('取消'),-6);self.next_button=self.button(_tr('继续'),1)
         self.provider_buttons={key:self.g.object(self.builder,'provider_'+key) for key in PROVIDERS}
         context=self.g.gtk_widget_get_style_context(self.window);self.g.gtk_style_context_add_class(context,b'signin-dialog')
-        context=self.g.gtk_widget_get_style_context(self.next_button);self.g.gtk_style_context_add_class(context,b'suggested-action')
-        self.css=self.g.gtk_css_provider_new();self.g.gtk_css_provider_load_from_data(self.css,CSS,-1,None)
-        self.g.gtk_style_context_add_provider_for_screen(self.g.gdk_screen_get_default(),self.css,610)
         for key,button in self.provider_buttons.items():
             self.g.connect(button,'clicked',lambda *unused,key=key:self.choose_provider(key),group=self.group)
         self.g.connect(self.fields['method'][0],'changed',lambda *unused:self.update_method(),group=self.group)
@@ -106,8 +89,13 @@ class SignInWizard(Form):
     # ==========================================
     def show_stage(self,stage):
         self.stage=stage;self.g.gtk_stack_set_visible_child_name(self.stack,stage.encode())
-        self.g.gtk_widget_set_sensitive(self.back_button,stage in ('details','success'))
-        self.g.gtk_widget_set_sensitive(self.next_button,stage in ('details','success'))
+        for widget,visible in [(self.g.object(self.builder,'subtitle'),stage=='providers'),
+                               (self.back_button,stage in ('details','success')),
+                               (self.next_button,stage in ('details','success'))]:
+            self.g.gtk_widget_set_no_show_all(widget,int(not visible))
+            self.g.gtk_widget_set_visible(widget,int(visible))
+        if stage=='providers':self.status('')
+        elif stage=='details':self.status(_tr('凭据不会在验证及最终确认前写入账号或凭据文件。'))
         action=(_tr('保存更改') if self.metadata_only else _tr('确认登录') if self.previous else _tr('完成添加')) if stage=='success' else _tr('连接邮箱')
         self.g.gtk_button_set_label(self.next_button,action.encode())
         if stage=='success':
@@ -118,6 +106,18 @@ class SignInWizard(Form):
         self.g.label(self.g.object(self.builder,'heading'),titles[stage])
         if stage=='checking':self.g.gtk_spinner_start(self.g.object(self.builder,'spinner'))
         else:self.g.gtk_spinner_stop(self.g.object(self.builder,'spinner'))
+
+    # ==========================================
+    # Function: Make recoverable sign-in errors distinguishable from instructions at every step.
+    # Method: Reuse the same live status line, removing its error style and empty space when no longer needed.
+    # ==========================================
+    def status(self,message,error=False):
+        g=self.g
+        context=g.gtk_widget_get_style_context(self.note)
+        (g.gtk_style_context_add_class if error else g.gtk_style_context_remove_class)(context,b'signin-error')
+        g.label(self.note,message)
+        g.gtk_widget_set_no_show_all(self.note,int(not message))
+        g.gtk_widget_set_visible(self.note,int(bool(message)))
 
     # ==========================================
     # Function: Fill public provider defaults without copying any existing secret.
@@ -143,7 +143,6 @@ class SignInWizard(Form):
             elif provider=='other':selected='token'
         self.value('method',selected);self.update_method()
         self.show_stage('details');self.g.gtk_expander_set_expanded(self.g.object(self.builder,'advanced'),provider=='other')
-        self.g.label(self.note,_tr('凭据不会在验证及最终确认前写入账号或凭据文件。'))
 
     # ==========================================
     # Function: Show applicable credentials and explain authentic browser configuration.
@@ -174,7 +173,7 @@ class SignInWizard(Form):
     # Method: Use the native file chooser and keep client secrets only in this form.
     # ==========================================
     def import_google(self):
-        native=self.g.gtk_file_chooser_native_new(_tr('导入 Google 桌面客户端 JSON').encode(),self.window,0,_tr('导入').encode(),_tr('取消').encode())
+        native=self.g.gtk_file_chooser_native_new(_tr('导入 Google 桌面客户端 JSON').encode(),self.app.window,0,_tr('导入').encode(),_tr('取消').encode())
         try:
             if self.g.gtk_native_dialog_run(native)!=-3:return
             pointer=self.g.gtk_file_chooser_get_filename(native)
@@ -183,9 +182,11 @@ class SignInWizard(Form):
             finally:self.g.g_free(pointer)
             values=import_google_client(path)
             self.value('client_id',values['client_id']);self.value('client_secret',values['client_secret'])
-            self.g.label(self.note,_tr('已载入桌面应用配置。连接后将在浏览器中请求你的授权。'))
-        except Exception:self.g.label(self.note,_tr('无法读取 Google 桌面应用配置，请检查 JSON 文件。'))
-        finally:self.g.gtk_native_dialog_destroy(native)
+            self.status(_tr('已载入桌面应用配置。连接后将在浏览器中请求你的授权。'))
+        except Exception:self.status(_tr('无法读取 Google 桌面应用配置，请检查 JSON 文件。'),error=True)
+        finally:
+            self.g.gtk_native_dialog_destroy(native)
+            self.g.g_object_unref(native)
 
     # ==========================================
     # Function: Validate the complete candidate without persisting or staging its secret.
@@ -217,6 +218,7 @@ class SignInWizard(Form):
                 self.candidate=candidate;self.receipt=None
                 self.g.label(self.g.object(self.builder,'success_title'),_tr('更新账户资料'))
                 self.g.label(self.g.object(self.builder,'verified_identity'),candidate.email+_tr('\n连接设置未变，将保留原有登录。'))
+                self.status('')
                 self.show_stage('success');return
             client_id=self.value('client_id').strip();client_secret=self.value('client_secret')
             authority=oauth_provider(self.provider)
@@ -225,13 +227,13 @@ class SignInWizard(Form):
                 validate_client(authority,client_id,client_secret)
             elif not secret:raise LoginError(_tr('请填写密码或邮箱授权码'))
         except (ValueError,TypeError):
-            self.g.label(self.note,_tr('请检查邮箱、服务器和端口；浏览器登录需要有效的 OAuth Client ID。'))
+            self.status(_tr('请检查邮箱、服务器和端口；浏览器登录需要有效的 OAuth Client ID。'),error=True)
             if self.value('method')=='browser':self.g.gtk_expander_set_expanded(self.g.object(self.builder,'advanced'),1)
             return
         self.generation+=1;generation=self.generation;self.cancel_event=threading.Event();cancel=self.cancel_event
         self.candidate=candidate;self.receipt=None;self.candidate_secret=''
         for key,title in [('browser_status',_tr('准备安全连接')),('imap_status',_tr('○  收件服务 · 等待验证')),('smtp_status',_tr('○  发件服务 · 等待验证'))]:self.g.label(self.g.object(self.builder,key),title)
-        self.g.label(self.note,_tr('可随时取消；只有两项验证都成功并点击完成才会保存。'));self.show_stage('checking')
+        self.status(_tr('可随时取消；只有两项验证都成功并点击完成才会保存。'));self.show_stage('checking')
         # ==========================================
         # Function: Publish only safe stage names and validated results to the UI.
         # Method: Keep network calls and authorization secrets entirely in the worker.
@@ -263,7 +265,7 @@ class SignInWizard(Form):
                     title=_tr('收件服务') if stage=='imap' else _tr('发件服务')
                     self.g.label(self.g.object(self.builder,stage+'_status'),('✓  ' if status=='verified' else '◌  ')+title+(_tr(' · 已验证') if status=='verified' else _tr(' · 正在连接')))
             elif kind=='error':
-                self.show_stage('details');self.g.label(self.note,value+_tr(' 未保存账户或新凭据。'))
+                self.show_stage('details');self.status(value+_tr(' 未保存账户或新凭据。'),error=True)
             elif kind=='success':
                 self.receipt,self.candidate_secret=value
                 self.value('secret','')
@@ -272,7 +274,7 @@ class SignInWizard(Form):
                 description=(_tr('OAuth2 浏览器授权') if self.candidate_method=='browser' else
                              _tr('OAuth2 访问令牌认证') if account.auth=='oauth2' else _tr('TLS 加密密码认证'))
                 self.g.label(self.g.object(self.builder,'verified_identity'),account.email+_tr('\n登录身份：')+account.login_name+'\n✓ IMAP · '+account.imap_host+'\n✓ SMTP · '+account.smtp_host+'\n'+description)
-                self.show_stage('success');self.g.label(self.note,_tr('尚未保存。请确认以上账户身份与服务器后完成登录。'))
+                self.show_stage('success');self.status(_tr('尚未保存。请确认以上账户身份与服务器后完成登录。'))
         return 1
 
     # ==========================================
@@ -289,7 +291,7 @@ class SignInWizard(Form):
                 saved=self.app.profile.commit_verified_login(self.candidate,self.candidate_secret,self.receipt,self.value('remember'))
             self.result=self.candidate;self.app.apply_accounts(saved);return True
         except Exception:
-            self.g.label(self.note,_tr('本机账户保存失败，未替换已有登录。请检查目录权限或重新验证。'));return False
+            self.status(_tr('本机账户保存失败，未替换已有登录。请检查目录权限或重新验证。'),error=True);return False
 
     # ==========================================
     # Function: Run native responses while keeping asynchronous verification interactive.
@@ -319,8 +321,6 @@ class SignInWizard(Form):
         if self.timer:self.g.g_source_remove(self.timer);self.timer=0
         if getattr(self.app,'signin_wizard',None) is self:self.app.signin_wizard=None
         super().close()
-        self.g.gtk_style_context_remove_provider_for_screen(self.g.gdk_screen_get_default(),self.css)
-        self.g.g_object_unref(self.css)
 
 # ==========================================
 # Function: Open the same verified workflow for initial, added and replacement accounts.

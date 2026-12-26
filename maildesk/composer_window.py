@@ -287,7 +287,7 @@ class Composer(ComposerLayout,Form):
         if not self.attachments:
             self.g.label(self.note,_tr('没有附件'));return
         form=Form(self.app,_tr('移除附件'),[('attachment',_tr('附件'),'combo',[(str(i),a['name']) for i,a in enumerate(self.attachments)])],540)
-        form.value('attachment','0');form.button(_tr('取消'),-6);form.button(_tr('移除'),1)
+        form.value('attachment','0');form.button(_tr('取消'),-6);form.button(_tr('移除'),1,destructive=True)
         self.g.gtk_widget_show_all(form.window);response=self.g.gtk_dialog_run(form.window);index=form.value('attachment');form.close()
         if response==1:
             del self.attachments[int(index)]
@@ -301,7 +301,7 @@ class Composer(ComposerLayout,Form):
         templates=self.app.service.store.templates()
         form=Form(self.app,_tr('邮件模板'),[('template',_tr('选择模板'),'combo',[('new',_tr('保存当前邮件为新模板'))]+[(r['id'],r['name']) for r in templates]),('name',_tr('模板名称'),'text',[])],620)
         form.value('template','new');form.value('name',self.value('subject'))
-        form.button(_tr('关闭'),-6);form.button(_tr('删除'),3);form.button(_tr('保存当前内容'),2);form.button(_tr('应用模板'),1)
+        form.button(_tr('关闭'),-6);form.button(_tr('删除'),3,destructive=True);form.button(_tr('保存当前内容'),2);form.button(_tr('应用模板'),1)
         self.g.label(form.note,_tr('保存会使用当前编辑器的主题和正文；应用模板会替换主题和正文。'))
         self.g.gtk_widget_show_all(form.window);response=self.g.gtk_dialog_run(form.window);identity=form.value('template');name=form.value('name');form.close()
         if response==1:
@@ -415,7 +415,7 @@ class Composer(ComposerLayout,Form):
     # Method: Keep the editor open on cancellation and remove only its stable draft ID.
     # ==========================================
     def discard(self):
-        form=Form(self.app,_tr('放弃草稿'),[],480);form.button(_tr('保留'),-6);form.button(_tr('放弃草稿'),1)
+        form=Form(self.app,_tr('放弃草稿'),[],480);form.button(_tr('保留'),-6);form.button(_tr('放弃草稿'),1,destructive=True)
         self.g.label(form.note,_tr('将删除当前未发送的草稿内容。'))
         self.g.gtk_widget_show_all(form.window);response=self.g.gtk_dialog_run(form.window);form.close()
         if response==1:
@@ -434,9 +434,6 @@ class Composer(ComposerLayout,Form):
             baseline=self.editor_baseline.get('body','')
             if self.signature_managed and (not old_suffix or baseline.endswith(old_suffix)):self.editor_baseline['body']=(baseline[:-len(old_suffix)] if old_suffix else baseline)+new_suffix
             self.applied_signature=new;self.signature_account=self.value('account')
-        if hasattr(self,'account_label'):
-            account=next((a for a in self.app.service.accounts.values() if a.id==self.value('account')),None)
-            self.g.label(self.account_label,account.email if account else _tr('演示账户') if self.app.profile.demo else _tr('选择发件账户'))
         allowed=not self.app.profile.demo and self.value('account') in self.app.service.accounts and not self.busy
         self.g.gtk_widget_set_sensitive(self.send_button,int(allowed))
         self.g.gtk_widget_set_sensitive(self.later_button,int(allowed))

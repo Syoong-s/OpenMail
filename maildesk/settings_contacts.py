@@ -25,6 +25,8 @@ class ContactsPage:
         self.select_button=self.icon_button(toolbar,_tr('多选联系人'),'action-select',self.toggle_select)
         self.new_button=self.icon_button(toolbar,_tr('新建联系人'),'action-add',self.new)
         self.count=g.gtk_label_new(_tr('正在加载本地通讯录…').encode());g.gtk_label_set_xalign(self.count,0);self.style(self.count,'directory-count');g.gtk_box_pack_start(host,self.count,0,1,3)
+        g.gtk_label_set_ellipsize(self.count,3)
+        g.gtk_widget_set_tooltip_text(self.count,_tr('记录来信发件人和已发送邮件的收件人 · 设置仅保存在本机').encode())
         self.bulk=g.gtk_box_new(0,8);self.style(self.bulk,'directory-bulk');g.gtk_widget_set_no_show_all(self.bulk,1);g.gtk_box_pack_start(host,self.bulk,0,1,0)
         self.icon_button(self.bulk,_tr('合并到所选目标…'),'contacts-merge',self.bulk_merge);self.icon_button(self.bulk,_tr('删除所选…'),'spark-layout-trash',self.bulk_delete)
         self.icon_button(self.bulk,_tr('设为带星标联系人'),'contact-starred',lambda:self.bulk_star(True));self.icon_button(self.bulk,_tr('取消联系人星标'),'contact-unstarred',lambda:self.bulk_star(False))
@@ -33,17 +35,20 @@ class ContactsPage:
             self.bulk_policy_buttons[key]=self.icon_button(self.bulk,title,icon,lambda flag=key:self.bulk_policy(flag))
         self.bulk_count=g.gtk_label_new(b'');g.gtk_label_set_xalign(self.bulk_count,1);g.gtk_box_pack_start(self.bulk,self.bulk_count,1,1,0)
         columns=g.gtk_box_new(0,5);g.gtk_box_pack_start(host,columns,1,1,0)
-        scroll=g.gtk_scrolled_window_new(None,None);self.scroll=scroll;g.gtk_widget_set_size_request(scroll,-1,230);g.gtk_scrolled_window_set_policy(scroll,2,1)
+        scroll=g.gtk_scrolled_window_new(None,None);self.scroll=scroll;g.gtk_widget_set_size_request(scroll,-1,110);g.gtk_scrolled_window_set_policy(scroll,2,1)
         self.rows=g.gtk_box_new(1,2);g.gtk_container_add(scroll,self.rows);g.gtk_box_pack_start(columns,scroll,1,1,0)
-        rail=bind(app,'gtk','gtk_grid_new',P)();self.rail=rail;self.rail_columns=1;self.index_font=None;self.active_letter='';self.style(rail,'directory-index')
+        rail=bind(app,'gtk','gtk_grid_new',P)();self.rail=rail;self.active_letter='';self.style(rail,'directory-index')
+        g.gtk_widget_set_valign(rail,1)
         bind(app,'gtk','gtk_grid_set_row_homogeneous',None,P,I)(rail,1);bind(app,'gtk','gtk_grid_set_column_homogeneous',None,P,I)(rail,1)
-        index_scroll=g.gtk_scrolled_window_new(None,None);g.gtk_scrolled_window_set_policy(index_scroll,2,3);g.gtk_widget_set_size_request(index_scroll,25,-1);g.gtk_container_add(index_scroll,rail);g.gtk_box_pack_start(columns,index_scroll,0,0,0);g.gtk_widget_set_tooltip_text(index_scroll,_tr('字母索引 · 当前浏览分组').encode())
+        index_scroll=g.gtk_scrolled_window_new(None,None);self.index_scroll=index_scroll
+        g.gtk_scrolled_window_set_policy(index_scroll,2,1);g.gtk_widget_set_size_request(index_scroll,36,-1)
+        g.gtk_container_add(index_scroll,rail);g.gtk_box_pack_start(columns,index_scroll,0,0,0)
+        g.gtk_widget_set_tooltip_text(index_scroll,_tr('字母索引 · 当前浏览分组').encode())
         for letter in '★ABCDEFGHIJKLMNOPQRSTUVWXYZ#':
             button=g.gtk_button_new_with_label(letter.encode());self.letter_buttons[letter]=button;g.gtk_widget_set_tooltip_text(button,(_tr('跳转到 ')+letter).encode())
             g.connect(button,'clicked',lambda *unused,value=letter:self.app.run_action(lambda:self.jump(value)),group=form.group)
         attach=bind(app,'gtk','gtk_grid_attach',None,P,P,I,I,I,I)
         for index,button in enumerate(self.letter_buttons.values()):attach(rail,button,0,index,1,1)
-        g.connect(scroll,'size-allocate',self.fit_index,count=3,group=form.group);self.fit_index(height=400)
         self.adjustment=g.gtk_scrolled_window_get_vadjustment(scroll);g.connect(self.adjustment,'value-changed',self.scrolled,group=form.group)
         self.drawer=g.gtk_popover_new(self.search);self.style(self.drawer,'contact-drawer');g.surfaces.beside(self.drawer,self.scroll)
         g.surfaces.states[self.drawer]['width']=350;g.surfaces.states[self.drawer]['overlay_fallback']=True;g.surfaces.states[self.drawer]['require_anchor_allocation']=True
@@ -51,6 +56,7 @@ class ContactsPage:
         heading=g.gtk_box_new(0,10);g.gtk_box_pack_start(editor,heading,0,1,0)
         self.editor_avatar=g.gtk_label_new(b'+');self.style(self.editor_avatar,'directory-avatar');g.gtk_box_pack_start(heading,self.editor_avatar,0,0,0)
         self.editor_title=g.gtk_label_new(_tr('联系人详情').encode());self.style(self.editor_title,'directory-name');g.gtk_box_pack_start(heading,self.editor_title,1,1,0)
+        g.gtk_label_set_xalign(self.editor_title,0);g.gtk_label_set_ellipsize(self.editor_title,3)
         self.editor_close=self.icon_button(heading,_tr('关闭'),'composer-close',self.dismiss_editor)
         self.name=self.entry(editor,_tr('显示姓名'))
         label=g.gtk_label_new(_tr('邮箱地址 · 每行一个').encode());g.gtk_label_set_xalign(label,0);g.gtk_box_pack_start(editor,label,0,1,0)
@@ -67,7 +73,9 @@ class ContactsPage:
         self.split_address=self.entry(editor,_tr('单个邮箱地址 · 用于拆分或写邮件'))
         self.button(editor,_tr('拆分此邮箱'),self.split)
         self.editor_hint=g.gtk_label_new(_tr('关闭保留本次未保存编辑；切换联系人最多保留 40 份。').encode());g.gtk_label_set_line_wrap(self.editor_hint,1);g.gtk_label_set_max_width_chars(self.editor_hint,28);self.style(self.editor_hint,'directory-count');g.gtk_box_pack_start(editor,self.editor_hint,0,1,0)
-        self.note=g.gtk_label_new(_tr('记录来信发件人和已发送邮件的收件人 · 设置仅保存在本机').encode());g.gtk_label_set_line_wrap(self.note,1);g.gtk_label_set_xalign(self.note,0);self.style(self.note,'directory-count');g.gtk_box_pack_start(host,self.note,0,1,3)
+        self.note=g.gtk_label_new(b'');g.gtk_label_set_ellipsize(self.note,3);g.gtk_label_set_xalign(self.note,0)
+        self.style(self.note,'directory-count');g.gtk_widget_set_no_show_all(self.note,1)
+        g.gtk_box_pack_start(host,self.note,0,1,3)
         g.connect(self.search,'search-changed',self.search_changed,group=form.group);g.connect(self.name,'changed',self.name_changed,group=form.group)
         if self.details_only:
             g.gtk_widget_set_no_show_all(self.editor_close,1);g.gtk_widget_hide(self.editor_close)
@@ -93,17 +101,23 @@ class ContactsPage:
         else:self.g.gtk_popover_popdown(self.drawer)
 
     # ==========================================
-    # Function: Fit all letters in one quiet column at the directory's actual height.
-    # Method: Scale only native label glyphs; homogeneous grid rows share the available space.
+    # Function: Show contact feedback only when there is an action or error to report.
+    # Method: Preserve the full message in a tooltip without displacing the scrollable directory.
     # ==========================================
-    def fit_index(self,*unused,height=None):
-        height=height if height is not None else self.g.gtk_widget_get_allocated_height(self.scroll)
-        size=max(3,min(6,int(height/28)-6))
-        if size==self.index_font:return
-        self.index_font=size
-        for letter,button in self.letter_buttons.items():
-            label=self.g.gtk_bin_get_child(button)
-            self.g.gtk_label_set_markup(label,('<span size="'+str(size*1024)+'">'+letter+'</span>').encode())
+    def status(self,message):
+        self.g.label(self.note,message)
+        self.g.gtk_widget_set_tooltip_text(self.note,message.encode())
+        self.g.gtk_widget_set_visible(self.note,int(bool(message) and not self.details_only))
+
+    # ==========================================
+    # Function: Keep the current initial in view without shrinking letters in a small window.
+    # Method: Scroll only the index when its active group has moved beyond its visible edges.
+    # ==========================================
+    def reveal_letter(self,button):
+        x,y=I(),I()
+        if self.g.gtk_widget_translate_coordinates(button,self.rail,0,0,C.byref(x),C.byref(y)):
+            adjustment=self.g.gtk_scrolled_window_get_vadjustment(self.index_scroll)
+            self.g.gtk_adjustment_clamp_page(adjustment,y.value,y.value+self.g.gtk_widget_get_allocated_height(button))
 
     # ==========================================
     # Function: Highlight the alphabet group currently intersecting the top of the viewport.
@@ -120,6 +134,7 @@ class ContactsPage:
         for letter,button in self.letter_buttons.items():
             context=self.g.gtk_widget_get_style_context(button)
             (self.g.gtk_style_context_add_class if letter==chosen else self.g.gtk_style_context_remove_class)(context,b'current-letter')
+            if letter==chosen:self.reveal_letter(button)
 
     # ==========================================
     # Function: Apply a reusable native visual role.
@@ -200,7 +215,7 @@ class ContactsPage:
             if self.form.closed or serial!=self.serial:return
             page,status=result
             if page is None:
-                self.loading=False;self.g.label(self.note,status);self.app.show_error(ValueError(status));return
+                self.loading=False;self.status(status);self.app.show_error(ValueError(status));return
             g=self.g;group=self.form.group+'-contacts-rows';g.disconnect(group);g.clear(self.rows)
             self.items={item['id']:item for item in page['items']};self.total=page['total'];self.offset=page['offset'];self.directory_query=query;self.row_widgets={}
             for identity,item in self.items.items():
@@ -227,7 +242,9 @@ class ContactsPage:
                 star=g.gtk_button_new();from .ui_actions import icon_action
                 icon_action(g,star,_tr('取消联系人星标') if item['starred'] else _tr('设为带星标联系人'),'contact-starred' if item['starred'] else 'contact-unstarred',17);g.gtk_box_pack_start(row,star,0,0,0)
                 g.connect(star,'clicked',lambda *unused,person=item['id'],enabled=not bool(item['starred']):self.set_stars((person,),enabled),group=group)
-            for value,button in self.letter_buttons.items():g.gtk_widget_set_sensitive(button,int(value in page['letters']))
+            for value,button in self.letter_buttons.items():
+                available=value in page['letters']
+                g.gtk_widget_set_no_show_all(button,int(not available));g.gtk_widget_set_visible(button,int(available))
             g.gtk_widget_show_all(self.host);self.update_bulk()
             # ==========================================
             # Function: Restore one replacement window's scroll anchor after GTK allocation.
@@ -278,7 +295,7 @@ class ContactsPage:
         if active and self.selecting:
             if identity not in self.selected and len(self.selected)>=100:
                 if widget:self.g.gtk_toggle_button_set_active(widget,0)
-                self.g.label(self.note,_tr('每次最多选择 100 位联系人'));return False
+                self.status(_tr('每次最多选择 100 位联系人'));return False
             self.selected.add(identity)
         else:self.selected.discard(identity)
         self.update_bulk()
@@ -362,18 +379,24 @@ class ContactsPage:
         # ==========================================
         def remove():
             self.mutate(lambda:address_book.remove_many(self.store,people),_tr('所选联系人已删除；相关地址已停止自动收集。'),reset=self.person in people)
-        self.confirm_bulk(_tr('删除所选 ')+str(len(people))+_tr(' 位联系人？此操作将停止自动收集这些地址。'),remove)
+        self.confirm_bulk(_tr('删除所选 ')+str(len(people))+_tr(' 位联系人？此操作将停止自动收集这些地址。'),remove,delete=True)
 
     # ==========================================
     # Function: Require a separate contextual confirmation for destructive bulk intent.
     # Method: Reuse a same-client popup and never dispatch a compose or send action.
     # ==========================================
-    def confirm_bulk(self,title,callback):
+    def confirm_bulk(self,title,callback,delete=False):
         old=getattr(self,'confirmation',None)
         if old:self.g.gtk_widget_destroy(old)
         popup=self.g.gtk_popover_new(self.select_button);self.confirmation=popup;host=self.g.gtk_box_new(1,10);self.g.gtk_container_set_border_width(host,15);self.g.gtk_container_add(popup,host)
         label=self.g.gtk_label_new(title.encode());self.g.gtk_label_set_line_wrap(label,1);self.g.gtk_label_set_max_width_chars(label,30);self.g.gtk_box_pack_start(host,label,0,1,0)
-        self.icon_button(host,_tr('确认此操作'),'spark-layout-done',lambda:(self.g.gtk_popover_popdown(popup),callback()));self.icon_button(host,_tr('取消'),'composer-close',lambda:self.g.gtk_popover_popdown(popup));self.g.gtk_widget_show_all(popup)
+        actions=self.g.gtk_box_new(0,8);self.g.gtk_widget_set_halign(actions,2)
+        self.g.gtk_box_pack_start(host,actions,0,1,2)
+        self.button(actions,_tr('取消'),lambda:self.g.gtk_popover_popdown(popup))
+        confirm=self.button(actions,_tr('确认删除') if delete else _tr('合并'),
+                            lambda:(self.g.gtk_popover_popdown(popup),callback()))
+        self.style(confirm,'destructive-action' if delete else 'suggested-action')
+        self.g.gtk_widget_show_all(popup)
 
     # ==========================================
     # Function: Reset the continuous directory after debounced Unicode search.
@@ -596,14 +619,14 @@ class ContactsPage:
             if not target and isinstance(result,str):self.editor_sessions.pop('__new__',None)
             self.release_pending_membership(target,token)
             if not keep_selection:self.selected.clear()
-            self.g.label(self.note,message);self.load(offset=0 if restart else None)
+            self.status(message);self.load(offset=0 if restart else None)
         # ==========================================
         # Function: Retain authored contact fields when validation or a transaction fails.
         # Method: Release the mutation guard and report through the existing application boundary.
         # ==========================================
         def failed(error):
             self.release_pending_membership(target,token,failed=True);self.mutating=False
-            if not self.form.closed:self.g.label(self.note,str(error))
+            if not self.form.closed:self.status(str(error))
             if not self.app.closing:self.app.show_error(error)
         self.mutating=True;self.app.background(committed,ready,failed)
 

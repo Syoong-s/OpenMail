@@ -146,7 +146,7 @@ class FilterPage:
         if operation=='edit':return self.edit(identity)
         if operation=='learn':return self.learn(identity)
         if operation=='delete':
-            form=Form(self.app,_tr('删除过滤器'),[],440);self.g.label(form.note,_tr('仅删除规则和学习样本；已经移动的邮件保留。'));form.button(_tr('取消'),-6);form.button(_tr('删除'),1);self.g.gtk_widget_show_all(form.window);response=self.g.gtk_dialog_run(form.window);form.close()
+            form=Form(self.app,_tr('删除过滤器'),[],440);self.g.label(form.note,_tr('仅删除规则和学习样本；已经移动的邮件保留。'));form.button(_tr('取消'),-6);form.button(_tr('删除'),1,destructive=True);self.g.gtk_widget_show_all(form.window);response=self.g.gtk_dialog_run(form.window);form.close()
             if response!=1:return
         self.busy=True;self.controls();self.app.background(lambda:filter_rules.arrange(self.store,identity,operation),lambda unused:self.saved(),self.failed)
 

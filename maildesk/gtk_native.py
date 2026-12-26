@@ -110,8 +110,7 @@ class GtkNative:
                 'gtk_widget_get_settings': (P,P), 'gtk_clipboard_get': (P,P), 'gtk_clipboard_set_text': (None,P,S,I),
                 'gtk_menu_button_new':(P,), 'gtk_popover_new':(P,P), 'gtk_menu_button_set_popover':(None,P,P), 'gtk_bin_get_child': (P,P), 'gtk_popover_popup': (None,P), 'gtk_popover_popdown': (None,P),
                 'gtk_box_new': (P, I, I), 'gtk_box_pack_start': (None, P, P, I, I, U),
-                'gtk_box_reorder_child':(None,P,P,I), 'gtk_calendar_new':(P,), 'gtk_calendar_get_date':(None,P,P,P,P),
-                'gtk_calendar_select_month':(None,P,U,U), 'gtk_calendar_select_day':(None,P,U),
+                'gtk_box_reorder_child':(None,P,P,I),
                 'gtk_widget_get_ancestor':(P,P,C.c_size_t),'gtk_widget_translate_coordinates':(I,P,P,I,I,C.POINTER(I),C.POINTER(I)),
                 'gtk_scrolled_window_get_type':(C.c_size_t,), 'gtk_scrolled_window_get_vadjustment':(P,P),'gtk_adjustment_clamp_page':(None,P,C.c_double,C.c_double),
                 'gtk_scrolled_window_new':(P,P,P),'gtk_scrolled_window_set_policy':(None,P,I,I),
@@ -126,7 +125,8 @@ class GtkNative:
                 'gtk_label_set_ellipsize': (None, P, I), 'gtk_label_set_width_chars': (None, P, I), 'gtk_label_set_max_width_chars': (None, P, I), 'gtk_label_set_lines':(None,P,I),
                 'gtk_entry_set_text': (None, P, S), 'gtk_entry_get_text': (S, P),
                 'gtk_entry_set_visibility': (None, P, I), 'gtk_entry_set_placeholder_text': (None, P, S),
-                'gtk_text_view_get_buffer': (P, P), 'gtk_text_view_set_editable': (None,P,I), 'gtk_text_buffer_set_text': (None, P, S, I),
+                'gtk_text_view_get_buffer': (P, P), 'gtk_text_buffer_get_char_count': (I, P),
+                'gtk_text_view_set_editable': (None,P,I), 'gtk_text_buffer_set_text': (None, P, S, I),
                 'gtk_text_buffer_get_bounds': (None, P, P, P), 'gtk_text_buffer_get_text': (P, P, P, P, I),
                 'gtk_combo_box_text_append': (None, P, S, S), 'gtk_combo_box_text_remove_all': (None, P),
                 'gtk_combo_box_set_active_id': (I, P, S), 'gtk_combo_box_get_active_id': (S, P),
@@ -256,6 +256,35 @@ class GtkNative:
         handoff=getattr(self,'reader_handoff',None)
         if handoff and handoff.protects(widget):return
         self.gtk_widget_destroy(widget)
+
+    # ==========================================
+    # Function: Keep an editor hint out of actual message content and IME composition.
+    # Method: Watch the buffer length and preedit signal without copying the full draft on every keystroke.
+    # ==========================================
+    def bind_text_hint(self,overlay,view,hint,group):
+        buffer=self.gtk_text_view_get_buffer(view)
+        self.gtk_overlay_set_overlay_pass_through(overlay,hint,1)
+        composing=False
+
+        # ==========================================
+        # Function: Reflect the presence of typed or committed characters.
+        # Method: Keep a passive label visible only before input starts or after clearing the buffer.
+        # ==========================================
+        def update(*unused):
+            self.gtk_widget_set_visible(hint,not composing and self.gtk_text_buffer_get_char_count(buffer)==0)
+
+        # ==========================================
+        # Function: Hide the label while an IME displays a candidate in the editor.
+        # Method: Track only whether a preedit string exists and recheck the native buffer on cancellation.
+        # ==========================================
+        def preedit(widget,text,data):
+            nonlocal composing
+            composing=bool(text)
+            update()
+
+        self.connect(buffer,'changed',update,group=group)
+        self.connect(view,'preedit-changed',preedit,types=[P,S,P],group=group)
+        update()
 
     # ==========================================
     # Function: Read or replace a text entry/view using UTF-8.
@@ -395,9 +424,14 @@ class GtkNative:
 
     # ==========================================
     # Function: Create an independent image widget from a cached vector rendering.
-    # Method: Let each GtkImage retain its own reference to the shared pixel buffer.
+    # Method: Retain the shared pixel buffer and allow line icons to inherit their native foreground.
     # ==========================================
-    def image_file(self,path,size):return self.gtk_image_new_from_pixbuf(self.icon_pixels(path,size))
+    def image_file(self,path,size):
+        from .symbolic_icons import symbolic,draw_icon
+        image=self.gtk_image_new_from_pixbuf(self.icon_pixels(path,size))
+        if symbolic(Path(path)):
+            self.g_signal_connect_data(image,b'draw',C.cast(draw_icon(),P),None,None,0)
+        return image
 
     # ==========================================
     # Function: Supply crisp application icons for native taskbars and window switchers.

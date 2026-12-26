@@ -5,7 +5,7 @@ from .participant_identity import own_identities,is_own_sender
 
 BUBBLE_KEYS=('bubble_color_own','bubble_color_other')
 BUBBLE_LABELS=(_tr('我的邮件气泡'),_tr('他人的邮件气泡'))
-BUBBLE_DEFAULTS={'dark':('#293c50','#292d34'),'light':('#deebfc','#f5f6f8')}
+BUBBLE_DEFAULTS={'dark':('#30344d','#232429'),'light':('#ecefff','#f5f6f8')}
 
 # ==========================================
 # Function: Include every configured mailbox in the user's own identity set.

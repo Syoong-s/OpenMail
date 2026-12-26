@@ -1,84 +1,61 @@
-"""Restrained companion colors shared by navigation, editors and action states."""
+"""Named GTK colors shared by the workspace, embedded panels and transient windows."""
 
 
 # ==========================================
-# Function: Give familiar actions stable color meanings in both light and dark themes.
-# Method: Keep secondary tones softer than the primary selection and preserve saved base palette roles.
+# Function: Keep state colors legible in each base theme while honoring custom accent colors.
+# Method: Reserve strong hues for intentional actions, warnings and selected categories.
 # ==========================================
 def tones(c):
-    dark=sum(int(c['canvas'][i:i+2],16) for i in (1,3,5))<384
-    return dict(zip(('blue','green','gold','violet','rose'),
-        ('#91b5df','#81c7b0','#d8b777','#b6a6d7','#d9959f') if dark else
-        ('#456e9a','#347c66','#916b2e','#79629e','#a75869')))
+    dark = sum(int(c['canvas'][i:i+2], 16) for i in (1, 3, 5)) < 384
+    return dict(zip(('blue', 'green', 'gold', 'violet', 'rose'),
+                    ('#8ebbff', '#77cdaf', '#e5bb78', '#c2a2f8', '#ff939c') if dark else
+                    ('#275ca5', '#167359', '#915f13', '#7547ae', '#bd3145')))
 
 
 # ==========================================
-# Function: Add calm visual variety to the whole app without competing with mail content.
-# Method: Tint shared surfaces lightly and reserve stronger colors for compact functional accents and active states.
+# Function: Choose a high-contrast foreground for filled primary controls.
+# Method: Compare the relative luminance of the supplied accent with black and white.
 # ==========================================
-def stylesheet(c,opacity=100):
-    from .appearance_theme import rgba,blend
-    t=tones(c);text=c['text'];accent=c['accent'];line=rgba(text,12)
-    flyout=rgba(blend(c['surface'],t['blue'],.045),max(75,opacity))
-    editor=rgba(blend(c['surface'],t['violet'],.025),max(75,opacity))
-    css=f'''
-#rail, .light #rail {{ background: {rgba(blend(c['panel'],c['canvas'],.40),opacity)}; }}
-#list_header {{ background: {rgba(t['blue'],3)}; border-color: {line}; }}
-.section-label, .light .section-label {{ background: {rgba(t['blue'],6)}; color: {rgba(text,65)}; }}
-#sidebar.floating-navigation, #navigation_surface.floating-navigation,
-.light #sidebar.floating-navigation, .light #navigation_surface.floating-navigation,
-.surface-flyout, .light .surface-flyout, .surface-flyout#views_menu, .light .surface-flyout#views_menu,
-popover, .light popover {{ background: {flyout}; border-color: {rgba(t['blue'],24)}; color: {text}; }}
-.surface-editor, .light .surface-editor {{ background: {editor}; color: {text}; border-color: {rgba(t['violet'],23)}; }}
-.surface-editor-header {{ background: {rgba(t['violet'],5)}; border-radius: 19px 19px 0 0; }}
-.surface-editor-footer {{ background: {rgba(t['blue'],3)}; border-color: {line}; border-radius: 0 0 19px 19px; }}
-.surface-editor #settings_sidebar, .light .surface-editor #settings_sidebar {{ background: {rgba(blend(c['panel'],t['blue'],.045),opacity)}; border-color: {line}; }}
-.surface-editor .settings-option, .light .surface-editor .settings-option,
-.surface-editor .settings-link, .light .surface-editor .settings-link,
-.surface-editor .account-card, .light .surface-editor .account-card {{ background: {rgba(t['blue'],4)}; border-color: {line}; }}
-.surface-editor entry, .surface-editor .settings-option entry, .surface-editor .editor-field entry,
-.choice-chip, .light .choice-chip {{ background: {blend(c['surface'],c['canvas'],.24)}; border-color: {line}; }}
-.surface-editor entry:focus {{ border-color: {rgba(accent,65)}; }}
-.surface-editor .settings-navigation:hover, .light .surface-editor .settings-navigation:hover,
-.choice-option:hover, .choice-option:focus, .light .choice-option:hover, .light .choice-option:focus {{ background: {rgba(t['blue'],10)}; }}
-.choice-option label {{ color: {text}; }}
-.surface-flyout .choice-description, .surface-editor .settings-description {{ color: {rgba(text,65)}; }}
-.surface-editor switch {{ background: {rgba(text,17)}; border-color: {rgba(text,19)}; }}
-.surface-editor switch:checked {{ background: {t['green']}; border-color: {t['green']}; }}
-.surface-editor switch slider {{ background: #f6f8fa; }}
-.floating-navigation .folder-item-row.hover, .floating-navigation .mailbox-item-row.hover,
-.floating-navigation .folder-account-row:hover {{ background: {rgba(t['blue'],10)}; }}
-.floating-navigation .folder-item-row.active, .floating-navigation .mailbox-item-row.active {{ background: {rgba(accent,19)}; }}
-.floating-navigation .folder-account-row button.folder-account-title,
-.floating-navigation .folder-account-row button.folder-account-title:hover {{ background: transparent; color: {text}; }}
-.floating-navigation .section-title {{ color: {rgba(t['blue'],90)}; }}
-.floating-navigation .workspace-title {{ color: {text}; }}
-.notification-card {{ border-left-color: {t['green']}; background: {blend(c['surface'],t['green'],.045)}; }}
-#toast {{ background: {blend(c['surface'],t['blue'],.10)}; color: {text}; border-color: {rgba(t['blue'],35)}; }}
-#toast button {{ color: {t['blue']}; }}
-.attachment-card, .light .attachment-card {{ background: {rgba(t['blue'],6)}; border-color: {rgba(t['blue'],19)}; }}
-.attachment-card:hover, .light .attachment-card:hover {{ background: {rgba(t['blue'],11)}; }}
-#contact_chat .chat-compose-bubble {{ background: {blend(c['surface'],t['violet'],.035)}; }}
-#contact_chat .chat-compose-mode {{ background: {rgba(t['violet'],12)}; color: {t['violet']}; }}
-#contact_chat .chat-compose-bubble button.sender-choice {{ background: {rgba(t['violet'],9)}; }}
-#contact_chat .chat-compose-bubble button.sender-choice label {{ color: {t['violet']}; }}
-.surface-flyout .reader-menu-heading {{ color: {rgba(t['blue'],85)}; }}
-'''
-    for role,color in t.items():
-        css+=f'''
-button.action-tone-{role}.state-enabled, button.action-tone-{role}.state-enabled:focus,
-#mail_activity button.activity-action.action-tone-{role}.state-enabled {{ background: {rgba(color,13)}; color: {color}; }}
-button.action-tone-{role}:hover, #mail_activity button.activity-action.action-tone-{role}:hover {{ background: {rgba(color,12)}; }}
-button.reader-menu-action.action-tone-{role}.mail-menu-selected,
-button.reader-menu-action.action-tone-{role}.mail-menu-selected:focus {{ background: {rgba(color,13)}; }}
-button.reader-menu-action.action-tone-{role}.mail-menu-selected label {{ color: {color}; }}
-'''
-    for category,role in (('pinned','gold'),('verification','green'),('notification','blue'),('newsletter','violet')):
-        color=t[role]
-        css+=f'''
-#focus_summaries row.focus-summary.focus-{category} {{ background: {rgba(color,6)}; border: 1px solid {rgba(color,16)}; border-left: 3px solid {rgba(color,65)}; border-radius: 10px; }}
-#focus_summaries row.focus-{category} > button:hover {{ background: {rgba(color,9)}; }}
-#focus_summaries row.focus-{category} .focus-title {{ color: {color}; }}
-#focus_summaries row.focus-{category} .mail-preview {{ color: {rgba(text,65)}; }}
-'''
-    return css
+def on_accent(accent):
+    rgb = [int(accent[i:i+2], 16)/255 for i in (1, 3, 5)]
+    linear = [v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4 for v in rgb]
+    luminance = sum(weight*v for weight, v in zip((.2126, .7152, .0722), linear))
+    if luminance>.21:return '#121319'
+    return '#000000' if luminance>=.18 else '#ffffff'
+
+
+# ==========================================
+# Function: Share a solid title background between GTK and the Windows window manager.
+# Method: Derive the chrome from the opaque base panel and canvas, independently of panel transparency.
+# ==========================================
+def chrome(c):
+    from .appearance_theme import blend
+    return (blend(c['canvas'],c['panel'],.42) if sum(bytes.fromhex(c['canvas'][1:]))<384
+            else c['panel'])
+
+
+# ==========================================
+# Function: Resolve all control and background roles from the six saved palette colors.
+# Method: Update named colors in one provider so existing widgets and new popups repaint together.
+# ==========================================
+def stylesheet(c, opacity=100):
+    from .appearance_theme import rgba, blend
+    fg, panel, canvas, accent = c['text'], c['panel'], c['canvas'], c['accent']
+    dark = sum(int(canvas[i:i+2], 16) for i in (1, 3, 5)) < 384
+    colors = {
+        **c, **tones(c),
+        'panel': rgba(panel, opacity),
+        'chrome': chrome(c),
+        'field': blend(c['surface'], canvas if dark else panel, .64),
+        'layer': rgba(c['surface'], max(89, opacity)),
+        'hover': rgba(fg, 7 if dark else 6),
+        'selected': rgba(accent, 16 if dark else 10),
+        'muted': blend(panel, fg, .75),
+        'dim': blend(panel, fg, .66),
+        'faint': rgba(fg, 9 if dark else 10),
+        'pressed': rgba(fg, 12),
+        'on_accent': on_accent(accent),
+        'shadow': rgba('#000000', 32 if dark else 14),
+        'dimmer': rgba('#06070b', 52 if dark else 26),
+    }
+    return ''.join(f'@define-color tm_{name} {value};\n' for name, value in colors.items())

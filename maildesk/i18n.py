@@ -46,21 +46,6 @@ def month_label(day):return date_label(day,True).split()[0] if _language=='en' e
 
 
 # ==========================================
-# Function: Match native calendar month and weekday names to the application language.
-# Method: Configure only the Windows UI thread locale or Linux LC_TIME after GTK initialization, without changing system settings or timezone.
-# ==========================================
-def native_calendar_language():
-    if os.name=='nt':
-        import ctypes as C
-        setter=C.WinDLL('kernel32',use_last_error=True).SetThreadLocale
-        setter.argtypes=[C.c_uint32];setter.restype=C.c_int
-        if not setter(0x0409 if _language=='en' else 0x0804):raise C.WinError(C.get_last_error())
-    elif _language=='en':
-        import locale
-        locale.setlocale(locale.LC_TIME,'C')
-
-
-# ==========================================
 # Function: Load language before any GTK builders or startup dialogs are created.
 # Method: Read only the existing local preference, with an explicit environment override for isolated QA.
 # ==========================================

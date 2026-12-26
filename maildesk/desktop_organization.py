@@ -47,18 +47,24 @@ class OrganizationUI(NavigationUI,MailMenuUI):
             'priority':'emblem-important-symbolic','archive':'mail-archive-symbolic','trash':'user-trash-symbolic',
             'reply':'mail-reply-sender-symbolic','reply_all':'mail-reply-all-symbolic','forward':'mail-forward-symbolic'}
         for name in __import__('maildesk.desktop',fromlist=['VIEWS']).VIEWS:self.g.gtk_button_set_alignment(self.widget('nav_'+name),0,0.5)
-        icons.update({name:'spark-layout-'+icon for name,icon in {'rail_inbox': 'inbox', 'folder_toggle': 'folder', 'rail_pinned': 'pin', 'rail_sent': 'send', 'rail_trash': 'trash', 'rail_done': 'done', 'navigation_toggle': 'menu', 'contacts': 'contacts', 'preferences': 'preferences', 'settings': 'account', 'done': 'done', 'archive': 'archive', 'trash': 'trash', 'priority': 'priority', 'seen': 'seen', 'pin': 'pin', 'move': 'move', 'snooze': 'snooze', 'more_actions': 'more', 'search_toggle': 'search', 'compose': 'compose', 'sync': 'sync'}.items()})
+        icons.update({name:'spark-layout-'+icon for name,icon in {'rail_inbox': 'inbox', 'folder_toggle': 'folder', 'rail_pinned': 'pin', 'rail_sent': 'send', 'rail_trash': 'trash', 'rail_done': 'done', 'navigation_toggle': 'menu', 'contacts': 'contacts', 'preferences': 'preferences', 'settings': 'account', 'done': 'done', 'archive': 'archive', 'trash': 'trash', 'priority': 'priority', 'seen': 'seen', 'pin': 'pin', 'move': 'move', 'snooze': 'snooze', 'more_actions': 'more', 'compose': 'compose', 'sync': 'sync'}.items()})
         icons.update({'nav_aside':'spark-layout-folder','nav_snoozed':'spark-layout-snooze','nav_reminders':'composer-reminder','nav_drafts':'spark-layout-compose','nav_spam':'action-block','nav_all':'inbox-list','nav_new_senders':'settings-gatekeeper','nav_blocked':'action-block'})
         icons.update({'import':'nav-import','open_document':'settings-reading','nav_unread':'spark-layout-seen','nav_priority':'spark-layout-priority','nav_pinned':'spark-layout-pin','nav_sent':'spark-layout-send','nav_trash':'spark-layout-trash','nav_archive':'spark-layout-archive','nav_done':'spark-layout-done','nav_inbox':'spark-layout-inbox'})
         icons.update({'reader_close':'composer-close','search_close':'composer-close','delete_draft':'spark-layout-trash'})
         for name,icon in icons.items():
             from .desktop import ASSETS
             own=ASSETS/'icons'/(icon+'.svg')
-            image=self.g.image_file(own,16 if name.startswith('rail_') or name in ('folder_toggle','navigation_toggle','contacts','preferences','settings') else 16) if own.exists() else self.g.gtk_image_new_from_icon_name(icon.encode(),1)
+            image=self.g.image_file(own,21 if name.startswith('rail_') or name in ('folder_toggle','navigation_toggle','contacts','preferences','settings') else 17) if own.exists() else self.g.gtk_image_new_from_icon_name(icon.encode(),1)
             self.g.gtk_button_set_image(self.widget(name),image)
             self.g.gtk_button_set_always_show_image(self.widget(name),1)
-            if name in ('compose','sync','seen','pin','priority','archive','trash','done','move','snooze','more_actions','search_toggle','rail_inbox','folder_toggle','rail_pinned','rail_sent','rail_trash','rail_done','navigation_toggle','contacts','preferences','settings','reader_close','search_close','delete_draft'):
+            if name in ('compose','sync','seen','pin','priority','archive','trash','done','move','snooze','more_actions','rail_inbox','folder_toggle','rail_pinned','rail_sent','rail_trash','rail_done','navigation_toggle','contacts','preferences','settings','reader_close','search_close','delete_draft'):
                 self.g.gtk_button_set_label(self.widget(name),b'')
+        prompt=self.widget('search_prompt')
+        icon=self.g.image_file(ASSETS/'icons/spark-layout-search.svg',16)
+        self.g.gtk_box_pack_start(prompt,icon,0,0,0)
+        self.g.gtk_box_reorder_child(prompt,icon,0)
+        self.g.gtk_widget_set_visible(self.widget('demo_indicator'),self.profile.demo)
+        self.g.gtk_button_set_label(self.widget('compose'),_tr('写邮件').encode())
         for name in ('import','open_document'):
             self.g.gtk_button_set_alignment(self.widget(name),0,.5);self.g.gtk_style_context_add_class(self.g.gtk_widget_get_style_context(self.widget(name)),b'nav')
         self.initialize_navigation()
@@ -165,7 +171,7 @@ class OrganizationUI(NavigationUI,MailMenuUI):
             item=next((r for r in items if r['id']==form.value('existing')),None)
             for key in ('name','query','account'):form.value(key,item[key] if item else '')
         self.g.connect(form.fields['existing'][0],'changed',selected,group=form.group)
-        form.button(_tr('关闭'),-6);form.button(_tr('删除定义'),2);form.button(_tr('保存'),1)
+        form.button(_tr('关闭'),-6);form.button(_tr('删除定义'),2,destructive=True);form.button(_tr('保存'),1)
         self.g.label(form.note,_tr('例如 has:attachment from:example.com is:unread after:2026-01-01；支持 - 排除。'))
         self.g.gtk_widget_show_all(form.window)
         response=self.g.gtk_dialog_run(form.window)
@@ -208,7 +214,10 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         self.multi=not self.multi
         self.g.gtk_list_box_set_selection_mode(self.widget('messages'),3 if self.multi else 1)
         self.g.gtk_revealer_set_reveal_child(self.widget('bulk_revealer'),self.multi)
-        self.g.label(self.widget('selection'),_tr('完成选择') if self.multi else _tr('选择'),button=True)
+        from .ui_actions import icon_action
+        button=icon_action(self.g,self.widget('selection'),_tr('完成选择') if self.multi else _tr('选择邮件'),'action-select')
+        toggle=self.g.gtk_style_context_add_class if self.multi else self.g.gtk_style_context_remove_class
+        toggle(self.g.gtk_widget_get_style_context(button),b'state-enabled')
         self.message(_tr('点击邮件选择多封，Ctrl+A 全选当前列表') if self.multi else _tr('已退出多选'))
 
     # ==========================================
@@ -306,7 +315,7 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         from .desktop_forms import Form
         count=len(self.selected_ids())
         if not count:return
-        form=Form(self,_tr('永久删除邮件'),[],500);form.button(_tr('取消'),-6);form.button(_tr('永久删除'),1)
+        form=Form(self,_tr('永久删除邮件'),[],500);form.button(_tr('取消'),-6);form.button(_tr('永久删除'),1,destructive=True)
         self.g.label(form.note,_tr('将永久删除选中的 {0} 封邮件。服务器操作无法撤销。普通删除请使用废纸篓。').format(count))
         self.g.gtk_widget_show_all(form.window);response=self.g.gtk_dialog_run(form.window);form.close()
         if response==1:self.perform_bulk('delete')
@@ -391,7 +400,9 @@ class OrganizationUI(NavigationUI,MailMenuUI):
     # ==========================================
     def apply_appearance(self):
         from .desktop_preferences import resolved_theme
-        dark=resolved_theme(self)=='dark'
+        self.applied_theme=resolved_theme(self)
+        dark=self.applied_theme=='dark'
+        self.g.gtk_widget_set_visible(self.widget('search_shortcut'),self.service.store.preference('shortcuts_enabled',True))
         context=self.g.gtk_widget_get_style_context(self.window)
         (self.g.gtk_style_context_add_class if dark else self.g.gtk_style_context_remove_class)(context,b'dark')
         (self.g.gtk_style_context_remove_class if dark else self.g.gtk_style_context_add_class)(context,b'light')
@@ -406,8 +417,6 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         settings=self.g.gtk_widget_get_settings(self.window)
         self.g.g_object_set(settings,b'gtk-application-prefer-dark-theme',int(dark),None)
         self.g.g_object_set(settings,b'gtk-enable-animations',int(self.motion),None)
-        from .windows_frame import refresh_window_frames
-        refresh_window_frames(self)
         from .appearance_theme import apply as apply_palette
         apply_palette(self)
         self.resize_navigation()
@@ -418,9 +427,13 @@ class OrganizationUI(NavigationUI,MailMenuUI):
 
     # ==========================================
     # Function: Route application shortcuts without hijacking text editing.
-    # Method: Limit ordinary actions to explicit Control chords and Escape.
+    # Method: Delegate modal input to its own controls before handling workspace shortcuts.
     # ==========================================
     def key_pressed(self, window, event, unused):
+        surfaces=self.g.surfaces
+        if any(surfaces.states[key]['root']==self.window and surfaces.states[key]['kind']=='dialog'
+               for key in surfaces.opened):
+            return False
         key,state=C.c_uint(),C.c_uint()
         if not self.g.gdk_event_get_keyval(event,C.byref(key)):return False
         self.g.gdk_event_get_state(event,C.byref(state))

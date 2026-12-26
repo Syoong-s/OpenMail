@@ -87,7 +87,7 @@ class PinnedNavigationUI:
                 if item['kind']=='folder' and (not row or not row['selectable']):continue
                 title=(item['account']+' / '+item['path']) if row else VIEWS[item['view']]
                 icon='spark-layout-folder' if row else VIEW_ICONS[item['view']]
-                button=icon_action(g,g.gtk_button_new(),title+_tr(' · 拖动排序 / 右键取消固定'),icon,16);records[self.rail_key(item)]=button
+                button=icon_action(g,g.gtk_button_new(),title+_tr(' · 拖动排序 / 右键取消固定'),icon,21);records[self.rail_key(item)]=button
                 if row and row['color']:g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),('folder-'+row['color']).encode())
                 g.connect(button,'clicked',lambda *unused,target=dict(item):self.open_navigation_pin(target),group='rail-pins')
                 popup=g.gtk_popover_new(button);content=g.gtk_box_new(1,3);g.gtk_container_set_border_width(content,5);g.gtk_container_add(popup,content)

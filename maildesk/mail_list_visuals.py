@@ -38,6 +38,29 @@ def avatar_bubble(g,avatar,count,unread=False,title=''):
     return overlay,bubble
 
 # ==========================================
+# Function: Keep the sender, optional status icons and local delivery time on a single line.
+# Method: Give the ellipsized name all remaining space and retain the complete timestamp in a tooltip.
+# ==========================================
+def mail_heading(g, sender, item):
+    from datetime import datetime
+    line=g.gtk_box_new(0,6)
+    g.gtk_box_pack_start(line,sender,1,1,0)
+    markers,states=row_markers(g,item)
+    if states:
+        g.gtk_box_pack_start(line,markers,0,0,0)
+    else:
+        g.gtk_widget_destroy(markers)
+    when=datetime.fromtimestamp(item['timestamp'])
+    today=datetime.now().date()
+    fmt='%H:%M' if when.date()==today else '%m-%d' if when.year==today.year else '%Y-%m-%d'
+    stamp=g.gtk_label_new(when.strftime(fmt).encode())
+    g.gtk_widget_set_tooltip_text(stamp,when.strftime('%Y-%m-%d %H:%M:%S').encode())
+    g.gtk_style_context_add_class(g.gtk_widget_get_style_context(stamp),b'mail-time')
+    g.gtk_box_pack_start(line,stamp,0,0,0)
+    return line,states
+
+
+# ==========================================
 # Function: Show enabled flags and attachment presence at the trailing edge of an ordinary mail row.
 # Method: Omit absent state widgets entirely and use the same yellow assets as the reader's toggled buttons.
 # ==========================================

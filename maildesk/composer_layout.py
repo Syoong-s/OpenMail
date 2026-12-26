@@ -42,11 +42,21 @@ def composer_xml(accounts):
 <child><object class="GtkBox" id="composer_heading"><property name="spacing">4</property><style><class name="composer-heading"/></style><child><object class="GtkEntry" id="subject"><property name="placeholder-text">主题</property><property name="width-chars">10</property><property name="hexpand">True</property><style><class name="composer-subject"/></style></object><packing><property name="expand">True</property><property name="fill">True</property></packing></child></object></child>
 <child><object class="GtkBox" id="recipient_fields"><property name="orientation">vertical</property>'''+recipient('to',_tr('收件人'))+recipient('cc',_tr('抄送'),True)+recipient('bcc',_tr('密送'),True)+'''</object></child>
 <child><object class="GtkBox" id="attachments_chips"><property name="orientation">vertical</property><property name="no-show-all">True</property><property name="visible">False</property><style><class name="composer-attachments"/></style></object></child>
-<child><object class="GtkScrolledWindow" id="body_scroll"><property name="hscrollbar-policy">never</property><property name="vscrollbar-policy">automatic</property><property name="vexpand">True</property><property name="height-request">180</property><child><object class="GtkTextView" id="body"><property name="wrap-mode">word-char</property><property name="left-margin">16</property><property name="right-margin">16</property><property name="top-margin">12</property><property name="bottom-margin">12</property><property name="pixels-below-lines">4</property><style><class name="composer-body"/></style></object></child></object><packing><property name="expand">True</property><property name="fill">True</property></packing></child>
+<child><object class="GtkOverlay" id="body_overlay">
+  <child><object class="GtkScrolledWindow" id="body_scroll"><property name="hscrollbar-policy">never</property><property name="vscrollbar-policy">automatic</property><property name="vexpand">True</property><property name="height-request">180</property>
+    <child><object class="GtkTextView" id="body"><property name="wrap-mode">word-char</property><property name="left-margin">16</property><property name="right-margin">16</property><property name="top-margin">12</property><property name="bottom-margin">12</property><property name="pixels-below-lines">4</property><style><class name="composer-body"/></style></object></child>
+  </object></child>
+  <child type="overlay"><object class="GtkLabel" id="body_hint">
+    <property name="label">撰写正文…</property><property name="no-show-all">True</property>
+    <property name="halign">start</property><property name="valign">start</property>
+    <property name="margin-start">17</property><property name="margin-top">12</property>
+    <style><class name="composer-placeholder"/></style>
+  </object></child>
+</object><packing><property name="expand">True</property><property name="fill">True</property></packing></child>
 <child><object class="GtkLabel" id="note"><property name="xalign">0</property><property name="ellipsize">end</property><property name="max-width-chars">20</property><style><class name="composer-note"/></style></object></child>
 <child><object class="GtkBox" id="composer_footer"><property name="spacing">2</property><style><class name="composer-footer"/></style></object></child>
 <child><object class="GtkBox" id="schedule_state"><property name="no-show-all">True</property><property name="visible">False</property><child><object class="GtkEntry" id="due"/></child><child><object class="GtkEntry" id="followup"/></child></object></child></object>
-<object class="GtkPopover" id="account_popover"><child><object class="GtkBox"><property name="margin">10</property><child><object class="GtkComboBoxText" id="account"><items>'''+items+'''</items></object></child></object></child></object></interface>'''
+<object class="GtkBox" id="account_host"><child><object class="GtkComboBoxText" id="account"><items>'''+items+'''</items></object><packing><property name="expand">True</property><property name="fill">True</property></packing></child></object></interface>'''
 
 # ==========================================
 # Function: Own a modern native editor without the generic form's nested scroll/grid.
@@ -70,6 +80,8 @@ class ComposerLayout:
         from .desktop_preferences import resolved_theme
         g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.window),resolved_theme(app).encode())
         root=g.object(self.builder,'form');self.content=root;self.action_area=g.object(self.builder,'composer_footer')
+        self.body_hint=g.object(self.builder,'body_hint')
+        g.bind_text_hint(g.object(self.builder,'body_overlay'),self.fields['body'][0],self.body_hint,self.group)
         if embedded:g.gtk_container_add(self.window,root)
         else:
             from .windows_frame import bind_window_frame
@@ -110,11 +122,14 @@ class ComposerLayout:
         self.later_button=self.action_icon(footer,_tr('稍后发送'),11,'later')
         self.more_button=g.gtk_menu_button_new();g.gtk_button_set_label(self.more_button,'•••'.encode());g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.more_button),b'composer-icon');g.gtk_widget_set_tooltip_text(self.more_button,_tr('更多编辑选项').encode());g.gtk_box_pack_start(footer,self.more_button,0,0,0)
         self.more_popover=self.action_popover(self.more_button,[(_tr('保存草稿'),1),(_tr('抄送 / 密送'),14),(_tr('插入签名'),5),(_tr('移除附件'),6),(_tr('放弃草稿'),10)])
-        self.account_button=g.gtk_menu_button_new();g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.account_button),b'composer-account')
-        self.account_label=g.gtk_label_new(b'');g.gtk_label_set_ellipsize(self.account_label,3);g.gtk_label_set_max_width_chars(self.account_label,24)
-        g.gtk_container_add(self.account_button,self.account_label);g.gtk_menu_button_set_popover(self.account_button,g.object(self.builder,'account_popover'))
-        g.gtk_box_pack_start(footer,self.account_button,1,1,4)
-        self.send_button=self.action_icon(footer,_tr('发送邮件'),2,'send');g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.send_button),b'composer-send')
+        self.account_button=self.account_choice.button
+        self.account_label=self.account_choice.label
+        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.account_button),b'composer-account')
+        g.gtk_label_set_max_width_chars(self.account_label,24)
+        g.gtk_box_pack_start(footer,g.object(self.builder,'account_host'),1,1,4)
+        self.send_button=self.action_icon(footer,_tr('发送邮件'),2,'send')
+        g.gtk_button_set_label(self.send_button,_tr('发送').encode())
+        g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.send_button),b'composer-send')
         self.save_button=self.secondary_buttons[1]
         self.refresh_chips();self.reveal_recipients(False)
 
@@ -123,10 +138,14 @@ class ComposerLayout:
     # Method: Attach response buttons to native anchored popovers.
     # ==========================================
     def action_popover(self,button,actions):
-        g=self.g;popover=g.gtk_popover_new(button);box=g.gtk_box_new(1,2);g.gtk_container_set_border_width(box,8);g.gtk_container_add(popover,box)
+        g=self.g;popover=g.gtk_popover_new(button);box=g.gtk_box_new(1,2);g.gtk_container_add(popover,box)
         if not hasattr(self,'secondary_buttons'):self.secondary_buttons={}
         for title,response in actions:
             item=g.gtk_button_new_with_label(title.encode());g.gtk_box_pack_start(box,item,0,1,0);self.secondary_buttons[response]=item
+            g.gtk_button_set_alignment(item,0,.5)
+            context=g.gtk_widget_get_style_context(item)
+            g.gtk_style_context_add_class(context,b'popover-action')
+            if response in (6,10):g.gtk_style_context_add_class(context,b'destructive-action')
             # ==========================================
             # Function: Close the action menu before invoking its native editor command.
             # Method: Capture the exact response and popover at signal creation time.

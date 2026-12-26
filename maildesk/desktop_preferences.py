@@ -51,7 +51,8 @@ def row_presentation(store):
 # ==========================================
 def resolved_theme(app):
     chosen=app.service.store.preference('theme','dark')
-    return getattr(app,'system_theme','dark') if chosen=='system' else chosen
+    if chosen=='system':chosen=getattr(app,'system_theme','dark')
+    return 'light' if chosen=='light' else 'dark'
 
 # ==========================================
 # Function: Enumerate attachment metadata without retaining a mailbox-sized list or long-lived read lock.

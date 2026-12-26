@@ -22,6 +22,7 @@ class PDFReader:
         self.matches, self.query, self.pending = [], '', []
         self.session = PDFSession(data)
         try:
+            self.session.set_theme(getattr(app,'reader_palette',None))
             self.surface = create_pdf_surface(app, group, self.session.url, self.state_changed)
             self.widget = self.surface.widget
         except Exception:
@@ -126,7 +127,10 @@ class PDFReader:
     # Method: Keep its live document, page, scale and search rather than recreating a worker.
     # ==========================================
     def reload(self):
-        pass
+        if self.closed:return
+        style=self.session.set_theme(getattr(self.app,'reader_palette',None))
+        if style:
+            self.surface.execute("document.getElementById('viewerTheme')?.replaceChildren("+json.dumps(style)+")")
 
     # ==========================================
     # Function: Revoke the document URL and release its browser exactly once.

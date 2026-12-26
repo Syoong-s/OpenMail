@@ -46,6 +46,7 @@ class SenderChoice(NativeChoice):
             title=(getattr(account,'title','') or getattr(account,'display_name','')) if account else caption
             email=getattr(account,'email','') if account else ''
             button=g.gtk_button_new();g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),b'choice-option')
+            if identity==selected:g.gtk_style_context_add_class(g.gtk_widget_get_style_context(button),b'active')
             line=g.gtk_box_new(0,10);g.gtk_container_add(button,line)
             avatar=g.gtk_label_new((title or caption)[:1].upper().encode());g.gtk_style_context_add_class(g.gtk_widget_get_style_context(avatar),b'picker-avatar');g.gtk_box_pack_start(line,avatar,0,0,0)
             labels=g.gtk_box_new(1,2);g.gtk_box_pack_start(line,labels,1,1,0)

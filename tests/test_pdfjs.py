@@ -53,6 +53,21 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(self.request(prefix + 'document.pdf', method='HEAD')[2], b'')
 
     # ==========================================
+    # Function: Scope native theme values to viewer controls, including the password form.
+    # Method: Request the actual CSS twice, checking validation and isolation from document bytes.
+    # ==========================================
+    def test_per_document_chrome(self):
+        prefix = self.session.server.prefix
+        colors = dict(canvas='#fafdff',surface='#eeeeee',border='#cdcdcd',text='#212121',accent='#236ad5')
+        first = self.request(prefix+'viewer.css')[2]
+        self.assertIsNone(self.session.set_theme(dict(colors,accent='red; width: 1px')))
+        self.assertEqual(self.request(prefix+'viewer.css')[2],first)
+        self.assertTrue(self.session.set_theme(colors))
+        self.assertIsNone(self.session.set_theme(colors))
+        self.assertIn(b'--mail-accent:#236ad5',self.request(prefix+'viewer.css')[2])
+        self.assertEqual(self.request(prefix+'document.pdf')[2],b'%PDF-1.7\nsynthetic test bytes')
+
+    # ==========================================
     # Function: Refuse capability guessing, path traversal and executable or unrelated local resources.
     # Method: Send raw traversal/encoding/query variations to the actual HTTP handler.
     # ==========================================
@@ -157,6 +172,19 @@ class AdapterTests(unittest.TestCase):
         self.reader.close()
         self.reader.scale(1.2)
         self.assertEqual(self.surface.execute.call_count, 2)
+
+    # ==========================================
+    # Function: Preserve PDF zoom, selection and search during a live appearance change.
+    # Method: Apply a new accent to the existing surface and verify no repeated command or navigation.
+    # ==========================================
+    def test_live_palette_preserves_reader(self):
+        self.publish(index=1,zoom=1.5,matches=2)
+        self.app.reader_palette = dict(canvas='#171819',surface='#292929',border='#434343',text='#ffffff',accent='#aab4ff')
+        self.reader.reload()
+        self.reader.reload()
+        self.surface.execute.assert_called_once()
+        self.assertIn('viewerTheme',self.surface.execute.call_args[0][0])
+        self.assertEqual((self.reader.index,self.reader.zoom,len(self.reader.matches)),(1,1.5,2))
 
     # ==========================================
     # Function: Report native creation failure without leaking the document listener.
