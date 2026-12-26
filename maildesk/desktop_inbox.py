@@ -188,8 +188,8 @@ class InboxUI:
         # ==========================================
         def operation():
             identities=self.inboxes.group_identities(key,definition,'' if account=='all' else account)
-            return self.service.bulk_action(identities,action,True if action in ('seen','done') else None)
-        self.background(operation,lambda result:(self.refresh(),self.message(_tr('已处理 {0} 封邮件').format(len(result)))))
+            return identities
+        self.background(operation,lambda identities:self.undo_bar.bulk(identities,action,True if action in ('seen','done') else None))
 
     # ==========================================
     # Function: Open a local document inside a native application window.
@@ -219,16 +219,29 @@ class InboxUI:
     # Function: Switch the title bar between its search prompt and the actual mail search field.
     # Method: Preserve Ctrl+F and Escape, restore the list on close, and respect modal editors.
     # ==========================================
-    def show_search(self,opened=None):
+    def show_search(self,opened=None,*,refresh=True):
         if opened is None:opened=not bool(self.g.gtk_revealer_get_reveal_child(self.widget('search_revealer')))
         if opened and any(self.g.surfaces.states[key]['kind']=='dialog' for key in self.g.surfaces.opened):
             return
         self.g.gtk_revealer_set_reveal_child(self.widget('search_revealer'),opened)
         self.g.gtk_stack_set_visible_child_name(self.widget('header_search'), b'entry' if opened else b'prompt')
-        if opened:self.close_navigation();self.g.gtk_widget_grab_focus(self.widget('search'))
+        panel=self.search_panel
+        if opened:
+            self.close_navigation()
+            panel.hint()
+            if panel.mail_scope():panel.open()
+            self.g.gtk_widget_grab_focus(self.widget('search'))
         else:
-            self.g.text(self.widget('search'),'')
-            self.g.gtk_widget_grab_focus(self.widget('messages'))
+            self.g.gtk_popover_popdown(panel.popup)
+            old=self.rendering
+            self.rendering=True
+            try:
+                self.g.text(self.widget('search'),'')
+                panel.reset(refresh=False)
+            finally:self.rendering=old
+            if refresh:
+                self.g.gtk_widget_grab_focus(self.widget('messages'))
+                self.filter_changed(self.widget('search'))
 
     # ==========================================
     # Function: Embed a real HTML renderer when its Linux runtime is present.
@@ -333,14 +346,14 @@ class InboxUI:
     # Function: Open one file in an independent right-hand reader column.
     # Method: Build the preview before replacing an older file, preserving mail and composer widgets.
     # ==========================================
-    def show_document(self,name,data,on_save=None,media_type='',origin_id='',prepared=None):
+    def show_document(self,name,data,on_save=None,media_type='',origin_id='',prepared=None,*,from_results=False):
         from .file_workspace import DocumentWorkspace
-        from pathlib import Path
+        from .file_previews import legacy_document
         self.document_request_serial=getattr(self,'document_request_serial',0)+1;serial=self.document_request_serial
-        if prepared is None and (Path(name).suffix.lower() in ('.doc','.rtf') or media_type.split(';')[0] in ('application/msword','application/rtf','text/rtf')):
+        if prepared is None and legacy_document(name,media_type):
             from .file_previews import preview
             self.message(_tr('正在读取 Word 文档…'))
-            self.background(lambda:preview(name,data,media_type),lambda model:self.show_document(name,data,on_save,media_type,origin_id,model) if not self.closing and serial==self.document_request_serial else None,lambda error:self.message(str(error)) if not self.closing and serial==self.document_request_serial else None);return None
+            self.background(lambda:preview(name,data,media_type),lambda model:self.show_document(name,data,on_save,media_type,origin_id,model,from_results=from_results) if not self.closing and serial==self.document_request_serial else None,lambda error:self.message(str(error)) if not self.closing and serial==self.document_request_serial else None);return None
         workspace=self.document if isinstance(self.document,DocumentWorkspace) else DocumentWorkspace(self)
         try:workspace.open(name,data,on_save,media_type,origin_id,prepared)
         except Exception:
@@ -349,9 +362,17 @@ class InboxUI:
         if getattr(self,'thread_window',None):self.close_thread_window(preserve_composer=True)
         if workspace is not self.document:
             if self.document:self.document.close(False)
-            self.document=workspace;self.g.gtk_box_pack_start(self.widget('document_host'),workspace.root,1,1,0)
+            self.document=workspace
+            workspace.in_reader=bool(from_results and not self.selected and not self.composer and not self.contact_mode())
+            if workspace.in_reader:
+                from .desktop_general import bind,P,S
+                bind(self,'gtk','gtk_stack_add_named',None,P,P,S)(self.widget('reader_stack'),workspace.root,b'files')
+            else:self.g.gtk_box_pack_start(self.widget('document_host'),workspace.root,1,1,0)
         self.g.gtk_widget_show_all(workspace.root)
-        if getattr(self,'workspace_geometry',None):self.workspace_geometry.show_preview()
+        if workspace.in_reader:
+            self.layout_override=None
+            self.g.gtk_stack_set_visible_child_name(self.widget('reader_stack'),b'files')
+        elif getattr(self,'workspace_geometry',None):self.workspace_geometry.show_preview()
         else:self.g.gtk_widget_show(self.widget('document_host'))
         if hasattr(self,'apply_layout'):self.apply_layout()
         return workspace
@@ -367,6 +388,7 @@ class InboxUI:
             self.composer.on_delete()
             if self.composer and not self.composer.closed:return False
         self.document_request_serial=getattr(self,'document_request_serial',0)+1
+        if getattr(self,'local_loader',None):self.local_loader.cancel('result-file')
         if self.document:self.document.close()
         return True
 

@@ -16,8 +16,8 @@ def settings_reference(form):
     from . import __version__
     g=form.g
     shortcuts=g.object(form.builder,'page_shortcuts')
-    for title,keys in [(_tr('写邮件'),'Ctrl+N'),(_tr('搜索'),'Ctrl+F'),(_tr('回复'),'Ctrl+R'),
-                       (_tr('全部回复'),'Ctrl+Shift+R'),(_tr('多选时全选'),'Ctrl+A'),
+    for title,keys in [(_tr('命令面板'),'Ctrl+K'),(_tr('写邮件'),'Ctrl+N'),(_tr('搜索'),'Ctrl+F'),(_tr('回复'),'Ctrl+R'),
+                       (_tr('全部回复'),'Ctrl+Shift+R'),(_tr('撤销邮件操作'),'Ctrl+Z'),(_tr('多选时全选'),'Ctrl+A'),
                        (_tr('返回邮件 / 退出多选'),'Esc'),(_tr('打开设置'),'Ctrl+,')]:
         row=g.gtk_box_new(0,5)
         g.gtk_style_context_add_class(g.gtk_widget_get_style_context(row),b'settings-option')

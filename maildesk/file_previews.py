@@ -388,6 +388,15 @@ def notebook_preview(data):
     return Preview('notebook',[('Notebook',PAGE_STYLE+''.join(out))],text_bytes(data),True)
 
 # ==========================================
+# Function: Identify Word and RTF inputs requiring a separate conversion step.
+# Method: Match filenames and declared media types consistently across extraction and tab reuse.
+# ==========================================
+def legacy_document(name, media_type=''):
+    return (Path(name).suffix.lower() in ('.doc','.rtf') or
+            media_type.split(';')[0].lower() in ('application/msword','application/rtf','text/rtf'))
+
+
+# ==========================================
 # Function: Dispatch bounded local file bytes into the shared offline reader.
 # Method: Cover installed-app preview families without installing Office, cloud conversion or executing attachments.
 # ==========================================
@@ -397,7 +406,7 @@ def preview(name,data,media_type='',*,native_text=False):
     if suffix=='.pdf' or mime=='application/pdf' or data.lstrip().startswith(b'%PDF-'):return Preview('pdf',[])
     uri=image_data(name,data)
     if uri:return Preview('image',[(_tr('图片'),'<figure><img src="'+uri+'" alt="'+html.escape(name,quote=True)+'"></figure>')])
-    if suffix in ('.doc','.rtf') or mime in ('application/msword','application/rtf','text/rtf'):
+    if legacy_document(name,mime):
         from .legacy_documents import legacy_preview
         content,source,kind=legacy_preview(data);return Preview(kind,[(_tr('Word文档'),content)],source if kind=='html' else '')
     office=suffix in ('.docx','.docm','.dotx','.dotm','.xlsx','.xlsm','.xltx','.xltm','.pptx','.pptm','.ppsx','.ppsm','.potx','.potm') or mime in ('application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','application/vnd.openxmlformats-officedocument.presentationml.presentation','application/vnd.ms-excel.sheet.macroenabled.12')

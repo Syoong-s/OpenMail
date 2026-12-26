@@ -4,8 +4,19 @@ from .ui_actions import state_action
 from collections import OrderedDict
 import ctypes as C
 
-ROW_WIDGETS=('quick_buttons','row_status','row_history_badges','row_avatar_styles','row_avatars',
+ROW_WIDGETS=('quick_buttons','row_status','row_history_badges','row_avatar_styles','row_avatars','result_buttons',
              'chat_unread_markers','chat_contact_titles','chat_contact_avatars')
+
+
+# ==========================================
+# Function: Keep counts readable even when the list is narrow or a search returns just one message.
+# Method: Translate the singular as a complete label and drop the redundant unit at large font sizes.
+# ==========================================
+def result_count(app, total):
+    if getattr(app,'ui_font_size',14)>18:return str(total)
+    drafts = app.view=='drafts'
+    if total==1:return _tr('1 项') if drafts else _tr('1 封邮件')
+    return str(total)+' '+(_tr('项') if drafts else _tr('封邮件'))
 
 
 # ==========================================
@@ -79,7 +90,7 @@ class MailUpdatesUI:
         with store.preference_snapshot():
             presentation=(row_presentation(store),*[store.preference(key) for key in ('grouping','avatars_mode','account_colors','account_colors_enabled')])
             return (self.view,self.folder_account,self.folder_path,self.smart_query,self.focus_group,
-                    self.g.text(self.widget('search')),self.g.gtk_combo_box_get_active_id(self.widget('category_filter')),
+                    self.search_panel.query(),self.g.gtk_combo_box_get_active_id(self.widget('category_filter')),
                     self.g.gtk_combo_box_get_active_id(self.widget('account_filter')),repr(self.inboxes.active()),repr(presentation))
 
     # ==========================================
@@ -134,7 +145,7 @@ class MailUpdatesUI:
                 self.g.disconnect('list-section-headers');self.g.gtk_list_box_set_header_func(self.widget('messages'),None,None,None)
                 for row in self.rows:self.g.gtk_list_box_row_set_header(row,None)
                 self.restore_mail_headers()
-            self.g.label(self.widget('count'),str(self.total)+_tr(' 封邮件'))
+            self.g.label(self.widget('count'),result_count(self,self.total))
             self.g.gtk_widget_set_visible(self.widget('more'),len(incoming)<self.total if sections is None or self.focus_group else has_more)
             self.refresh_folders(projection['folders'],projection['smart'])
         finally:self.rendering=False

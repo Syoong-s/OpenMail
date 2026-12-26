@@ -55,8 +55,10 @@ class LocalLoader:
         revision=tuple(tuple(row) for row in revision)
         from .desktop_focus_cache import projection_policy
         focus=self.app.focus_group;key=(repr(request),focus,revision,projection_policy(store))
-        if request[6]['mode']=='conversations':
-            self.request('list',lambda:mailbox_projection(self.app,request,focus),success);return
+        selected=getattr(self.app,'selected','')
+        reveal=selected[4:] if request[0]=='drafts' and not request[4] and selected.startswith('job:') else ''
+        if reveal or request[6]['mode']=='conversations':
+            self.request('list',lambda:mailbox_projection(self.app,request,focus,reveal_job=reveal),success);return
         cached=self.projections.pop(key,None)
         if cached and time.monotonic()-cached[0]<30:
             self.projections[key]=cached;self.cancel('list');success(cached[1]);return
@@ -106,6 +108,7 @@ class LocalLoader:
                     if state['channel']=='classification' and self.classification_policy:
                         self.classification_due=time.monotonic()+30
                     if state['channel']=='activity':self.app.activity.pending=None
+                    if state['channel']=='today':self.app.today.pending=None
                     if state['channel']=='read':self.app.pending_read_identity=''
                     if state['channel']=='chat':
                         self.app.chat_loading=False;self.app.chat_load_error=str(pair[1]);self.app.chat_snapshot_failed()
@@ -252,7 +255,7 @@ class LocalLoader:
 # Function: Query one immutable mailbox projection without native controls.
 # Method: Batch complete focus groups, folder metadata and visible labels within one worker preference snapshot.
 # ==========================================
-def mailbox_projection(app,request,focus=None):
+def mailbox_projection(app,request,focus=None,*,reveal_job=''):
     store=app.service.store;view,category,scope,folder,search,limit,definition=request;started=time.monotonic()
     focus=app.focus_group if focus is None else focus
     if view=='inbox' and not folder and definition['mode']=='conversations' and not focus:
@@ -270,6 +273,13 @@ def mailbox_projection(app,request,focus=None):
             result=store.list_jobs(account=scope,search=search,offset=offset,limit=min(100,limit-offset))
             rows.extend(result['items']);total=result['total'];offset+=len(result['items'])
             if not result['items'] or offset>=total:break
+        # A delivery opened from Today may predate the first page. Include only its
+        # summary and leave the normal page offsets intact as the user loads more.
+        if reveal_job and not search and len(rows)<total and all(row['id']!=reveal_job for row in rows):
+            with store.db() as db:
+                extra=store._job_summaries(db,' WHERE jobs.id=? AND (?=\'\' OR jobs.account=?)',
+                                           (reveal_job,scope,scope),limit=1)
+            rows[:0]=extra
     else:
         while offset<limit or full_groups:
             result=store.list_messages(view='all' if view in ('smart','folder') or search.strip() else view,category='' if category=='all' else category,account=scope,folder=folder,search=search,offset=offset,limit=100,all_items=full_groups)

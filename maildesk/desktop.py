@@ -28,7 +28,7 @@ from .desktop_conversation import ConversationUI
 from .desktop_accounts import AccountScopeUI
 from .desktop_list_render import ListRenderUI
 from .desktop_chat import ContactChatUI
-from .desktop_mail_updates import MailUpdatesUI
+from .desktop_mail_updates import MailUpdatesUI, result_count
 
 ASSETS = Path(__file__).parent / 'desktop_assets'
 VIEWS = {'inbox':_tr('收件箱'),'unread':_tr('未读邮件'),'priority':_tr('优先处理'),'pinned':_tr('置顶邮件'),'sent':_tr('已发送'),'drafts':_tr('草稿与发件箱'),'archive':_tr('归档'),'snoozed':_tr('稍后'),'reminders':_tr('跟进提醒'),'aside':_tr('暂存'),'done':_tr('已完成'),'trash':_tr('废纸篓'),'spam':_tr('垃圾邮件'),'all':_tr('所有邮件'),'new_senders':_tr('新发件人'),'blocked':_tr('已屏蔽')}
@@ -67,6 +67,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         self.document=None
         self.focus_group='';self.summary_rows={};self.quick_buttons={};self.row_status={};self.row_history_badges={}
         self.row_avatar_styles={}
+        self.result_buttons={}
         self.row_groups={}
         self.view, self.selected, self.limit = 'inbox', '', 100
         self.folder_path,self.folder_account,self.smart_query='', '', ''
@@ -118,6 +119,8 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         self.g.gtk_box_pack_start(self.widget('brand'),self.brand_image,0,0,0)
         self.g.css(ASSETS / 'style.css')
         self.bind_actions()
+        from .desktop_undo import UndoBar
+        self.undo_bar = UndoBar(self)
         from .richtext import NativeRichText
         self.rich_reader=NativeRichText(self.g,self.widget('body'))
         self.profile.data.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -146,6 +149,10 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
             self.initialize_reader()
             self.initialize_inbox()
             self.initialize_chat()
+            from .desktop_search import MailFilters
+            self.search_panel = MailFilters(self)
+            from .command_palette import CommandPalette
+            self.commands = CommandPalette(self)
             from .desktop_activity import MailActivity
             self.activity=MailActivity(self)
             self.apply_appearance()
@@ -206,7 +213,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
             self.g.connect(self.widget('accept_sender' if policy=='accepted' else 'block_sender'),'clicked',lambda *unused,value=policy:self.background(lambda identity=self.selected:self.service.store.organize(identity,sender_policy=value),lambda result:self.refresh()))
         self.g.connect(self.widget('reschedule_job'),'clicked',lambda *unused:self.change_job_time())
         self.g.connect(self.widget('send_job_now'),'clicked',lambda *unused:self.change_job_time(now=True))
-        for name in ('search','category_filter','account_filter'):
+        for name in ('category_filter','account_filter'):
             self.g.connect(self.widget(name), 'changed', self.filter_changed)
         self.g.connect(self.widget('messages'), 'row-selected', self.row_selected, count=3)
         for name, key in [('seen','seen'),('pin','pinned'),('priority','priority')]:
@@ -255,7 +262,9 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         if self.closing:return 1
         try:
             self.g.surfaces.poll();self.navigation_hover_tick()
+            self.search_panel.tick()
             if getattr(self,'local_loader',None):self.local_loader.tick()
+            self.undo_bar.tick()
             if getattr(self,'workspace_geometry',None):self.workspace_geometry.tick()
             from .appearance_theme import refresh_readers
             refresh_readers(self)
@@ -323,14 +332,15 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
     # Function: Switch the native sidebar mailbox view.
     # Method: Reset pagination and invalidate any stale reader selection.
     # ==========================================
-    def set_view(self, view):
+    def set_view(self, view, *, reveal_job=''):
         if self.composer and self.composer.embedded and self.composer.busy:return
         if not self.close_document():return
         if getattr(self,'local_loader',None):self.local_loader.cancel('read')
         self.pending_read_identity=''
         self.focus_group=''
-        self.view, self.selected, self.limit = view, '', 100
+        self.view, self.selected, self.limit = view, 'job:'+reveal_job if view=='drafts' and reveal_job else '', 100
         self.folder_path,self.folder_account,self.smart_query='','',''
+        self.show_search(False,refresh=False)
         self.g.label(self.widget('view_title'), VIEWS[view])
         self.close_navigation()
         self.refresh()
@@ -377,8 +387,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
     def refresh_snapshot(self,projection=None):
         category = (self.g.gtk_combo_box_get_active_id(self.widget('category_filter')) or b'all').decode()
         account = (self.g.gtk_combo_box_get_active_id(self.widget('account_filter')) or b'all').decode()
-        search = self.g.text(self.widget('search'))
-        if self.smart_query:search=self.smart_query+' '+search
+        search = self.search_panel.query()
         scope=self.folder_account or ('' if account=='all' else account)
         if self.view=='inbox' and self.inboxes.active()['accounts']:
             configured=self.inboxes.active()['accounts']
@@ -387,6 +396,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
             from .desktop_loading import LocalLoader,mailbox_projection
             if not getattr(self,'local_loader',None):self.local_loader=LocalLoader(self)
             request=(self.view,category,scope,self.folder_path,search,self.limit,self.inboxes.active())
+            self.search_panel.pending_at=0
             self.show_focus_preview(request)
             self.local_loader.request_list(request,self.apply_projection)
             return
@@ -422,6 +432,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         self.rows = {}
         self.quick_buttons={};self.row_status={};self.row_history_badges={}
         self.list_row_signatures={}
+        self.result_buttons={}
         self.row_avatar_styles={}
         self.row_avatars={}
         selected_row = None
@@ -492,7 +503,8 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
                 labels=labels_by_id.get(identity,[])
                 suffix+=('  ['+_join_ui(' · ',(labels))+']') if labels else ''
                 texts = [(item.get('sender_name') or item['sender'], 'mail-sender'), ((item['subject'] or _tr('(无主题)'))+suffix+(' · ◉' if item.get('receipts') else ''), 'mail-subject'), (item['preview'], 'mail-preview')]
-            if not presentation['preview_lines']:texts=[pair for pair in texts if pair[1]!='mail-preview']
+            if not presentation['preview_lines'] or item.get('matching_files'):
+                texts=[pair for pair in texts if pair[1]!='mail-preview']
             for text, css in texts:
                 # Fold CRLF, tabs and Unicode separators only in the list; keep original mail intact.
                 text = _join_ui(' ',(text.split()))
@@ -509,6 +521,9 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
                     from .mail_list_visuals import mail_heading
                     label,self.row_status[identity]=mail_heading(self.g,label,item)
                 self.g.gtk_box_pack_start(box, label, 0, 1, 0)
+            if item.get('matching_files'):
+                from .desktop_search import file_row
+                self.result_buttons[identity]=file_row(self,box,identity,item['matching_files'])
             if self.view!='drafts':
                 horizontal=self.g.gtk_box_new(0,2);self.g.gtk_widget_set_margin_start(box,8)
                 avatar=self.g.gtk_label_new(((item.get('sender_name') or item['sender'])[:1].upper()).encode())
@@ -555,7 +570,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         if selected_row:
             self.g.gtk_list_box_select_row(self.widget('messages'), selected_row)
         self.rendering = False
-        self.g.label(self.widget('count'), f'{self.total} ' + (_tr('项') if self.view == 'drafts' else _tr('封邮件')))
+        self.g.label(self.widget('count'),result_count(self,self.total))
         self.render_has_more=render_has_more
         self.g.gtk_widget_set_visible(self.widget('more'), int(render_has_more or (len(render_items) if self.focus_group else len(self.items)) < self.total))
         if self.selected and (selected_row or (not self.selected.startswith('job:') and self.current and self.selected==self.current.get('id'))):
@@ -642,7 +657,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         if getattr(self,'selected_chat','') and not self.leave_chat():return
         if getattr(self,'local_loader',None):self.local_loader.cancel('read')
         self.pending_read_identity=''
-        if self.document and self.document.origin_id:self.close_document()
+        if self.document and self.document.origin_id and self.selected:self.close_document()
         self.selected, self.current = '', None
         self.clear_conversation()
         self.g.disconnect('reader')
@@ -819,6 +834,9 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
         if not self.selected or self.selected.startswith('job:'):
             return
         identity = self.selected
+        if len(changes)==1 and next(iter(changes)) in ('pinned','priority','seen'):
+            flag,value=next(iter(changes.items()))
+            return self.undo_bar.bulk([identity],flag,value)
         self.local_loader.action(lambda:self.service.update(identity, changes),lambda result:self.mail_changed([identity]),self.show_error)
 
     # ==========================================
@@ -933,7 +951,15 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
     def cancel_job(self):
         if self.selected.startswith('job:'):
             identity = self.selected[4:]
-            self.background(lambda:self.service.store.cancel(identity), lambda result:self.refresh())
+            self.background(lambda:self.service.store.cancel(identity), lambda result:self.delivery_changed(identity))
+
+    # ==========================================
+    # Function: Retire an obsolete quick cancellation after an explicit outbox edit.
+    # Method: Remove just that delivery's countdown and refresh the existing list.
+    # ==========================================
+    def delivery_changed(self, identity):
+        self.undo_bar.forget(identity)
+        self.refresh()
 
     # ==========================================
     # Function: Modify or release the selected send-later job with explicit native actions.
@@ -948,7 +974,7 @@ class DesktopApp(MailUpdatesUI,ContactChatUI,ListRenderUI,AccountScopeUI, Conver
             value=choose_schedule(self,_tr('修改发送时间'),datetime.fromtimestamp(job['due']).isoformat(timespec='minutes'),clear=False)
             if not value:return
             due=schedule_timestamp(value)
-        self.background(lambda:self.service.reschedule(identity,due),lambda result:(self.refresh(),self.message(_tr('发送计划已更新'))))
+        self.background(lambda:self.service.reschedule(identity,due),lambda result:(self.delivery_changed(identity),self.message(_tr('发送计划已更新'))))
 
     # ==========================================
     # Function: Import an EML file through the native filesystem dialog.

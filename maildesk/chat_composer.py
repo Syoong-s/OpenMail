@@ -88,6 +88,8 @@ class ChatComposer:
         original=next((item for item in app.chat_items if item['id']==self.metadata.get('reply_source')),None)
         self.metadata['reply_history']=validated(draft.get('reply_history')) if job else from_message(original) if original else {}
         self.history_view=ReplyHistoryView(self,self.bubble,self.metadata['reply_history']);self.history_view.set_visible(False)
+        from .attachment_hint import AttachmentHint
+        self.attachment_hint=AttachmentHint(self,self.bubble,self.add_attachment,lambda:self.send(confirmed=True))
         footer=g.gtk_box_new(0,7);self.footer=footer;g.gtk_widget_set_no_show_all(footer,1);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(footer),b'chat-compose-toolbar');g.gtk_box_pack_start(self.bubble,footer,0,1,0)
         self.action(footer,_tr('添加附件'),'composer-attachment',self.add_attachment)
         self.note=g.gtk_label_new(b'');g.gtk_label_set_xalign(self.note,0);g.gtk_label_set_ellipsize(self.note,3);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.note),b'chat-compose-note');g.gtk_box_pack_start(footer,self.note,1,1,0)
@@ -219,7 +221,7 @@ class ChatComposer:
         (g.gtk_style_context_remove_class if expanded else g.gtk_style_context_add_class)(context,b'chat-compose-collapsed')
         if expanded:
             g.gtk_widget_set_no_show_all(self.footer,0);g.gtk_widget_show_all(self.footer);g.gtk_widget_set_no_show_all(self.footer,1)
-        else:g.gtk_widget_hide(self.footer)
+        else:g.gtk_widget_hide(self.footer);self.attachment_hint.hide()
         self.history_view.set_visible(expanded)
         if not expanded and self.history_view.expanded:self.history_view.toggle()
         if not expanded:
@@ -308,6 +310,7 @@ class ChatComposer:
     # Method: Keep full-editor HTML intact only while its exact text remains unchanged.
     # ==========================================
     def changed(self,*unused):
+        self.attachment_hint.hide()
         self.html='';self.error='';self.revision+=1;self.update_state();self.queue_body_size()
 
     # ==========================================
@@ -315,6 +318,7 @@ class ChatComposer:
     # Method: Track one revision while retaining HTML until the body itself is edited.
     # ==========================================
     def field_changed(self,*unused):
+        self.attachment_hint.hide()
         self.error='';self.revision+=1;self.update_state()
 
     # ==========================================
@@ -411,7 +415,7 @@ class ChatComposer:
     # Function: Enqueue exactly one explicit mail send through the existing durable service.
     # Method: Disable repeat submissions and clear authored content only after a queued result.
     # ==========================================
-    def send(self):
+    def send(self, *, confirmed=False):
         if self.busy or self.closed:return
         # Function: Reveal the exact recipients before a compact draft can be sent.
         # Method: Consume this first action without enqueueing or changing the draft.
@@ -427,6 +431,7 @@ class ChatComposer:
         if not self.route.get('safe') or self.bcc:raise ValueError(_tr('请先在完整编辑器核对收件人'))
         if self.app.profile.demo or payload['account'] not in self.app.service.accounts:raise ValueError(_tr('请选择可发送的邮箱账户'))
         if not has_draft_content(payload):raise ValueError(_tr('请先输入邮件正文或添加附件'))
+        if self.attachment_hint.stop(payload,confirmed):return
         payload['due']=time.time()+int(self.app.service.store.preference('undo_send_seconds',10));self.busy=True;self.update_state()
         # ==========================================
         # Function: Commit only a confirmed durable enqueue to this live editor.
@@ -435,7 +440,8 @@ class ChatComposer:
         def saved(result):
             self.busy=False
             if result.get('state')!='queued':self.failed(ValueError(_tr('邮件尚未进入发送队列')));return
-            self.identity=uuid.uuid4().hex;self.attachments=[];self.g.text(self.body,self.baseline.get('body',''),view=True);self.html='';self.snapshot='';self.revision+=1;self.refresh_chips();self.update_state();self.app.message(_tr('邮件已排队；可在草稿与发件箱撤销'));self.focus_changed();self.app.refresh()
+            self.app.undo_bar.queued(result,payload['subject'] or payload['to'])
+            self.identity=uuid.uuid4().hex;self.attachments=[];self.g.text(self.body,self.baseline.get('body',''),view=True);self.html='';self.snapshot='';self.revision+=1;self.refresh_chips();self.update_state();self.focus_changed();self.app.refresh()
         self.app.background(lambda:self.app.service.compose(payload,send=True),saved,self.failed)
 
     # ==========================================
@@ -475,6 +481,7 @@ class ChatComposer:
     # Method: Rebuild only the small chip list and retain complete base64 data in the model.
     # ==========================================
     def refresh_chips(self):
+        self.attachment_hint.hide()
         self.g.disconnect('chat-chips');self.g.clear(self.chips)
         for index,item in enumerate(self.attachments):
             button=self.g.gtk_button_new_with_label((item['name']+'  ×').encode());self.g.gtk_box_pack_start(self.chips,button,0,1,0)

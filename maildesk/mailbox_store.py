@@ -273,10 +273,20 @@ class OrganizationStore:
     # Method: Whitelist fields, bound timestamps, and keep sender screening account-scoped.
     # ==========================================
     def organize(self, identity, **changes):
+        self.apply_organization(identity, **changes)
+        return self.get(identity)
+
+    # ==========================================
+    # Function: Apply workflow changes without reading the body or attachment markup.
+    # Method: Check identity and sender under one writer, reusing a batch transaction if present.
+    # ==========================================
+    def apply_organization(self, identity, **changes):
         if not changes or set(changes)-{'snoozed_until','reminder','aside','done','trashed','spam','labels','sender_policy'}:
             raise ValueError(_tr('整理操作无效'))
-        message=self.get(identity)
         with self.db() as db:
+            if not db.in_transaction:db.execute('BEGIN IMMEDIATE')
+            message=db.execute('SELECT account,sender FROM messages WHERE id=?',(identity,)).fetchone()
+            if message is None:raise KeyError(_tr('邮件不存在'))
             for key,value in changes.items():
                 if key=='labels':
                     labels=list(dict.fromkeys(v.strip() for v in value if isinstance(v,str) and v.strip()))
@@ -297,7 +307,6 @@ class OrganizationStore:
                     elif not isinstance(value,bool):
                         raise ValueError(_tr('状态必须为布尔值'))
                     db.execute(f'UPDATE messages SET {key}=? WHERE id=?',(value,identity))
-        return self.get(identity)
 
     # ==========================================
     # Function: Save a reusable personal message template.

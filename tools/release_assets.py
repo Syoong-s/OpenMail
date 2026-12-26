@@ -8,7 +8,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCUMENTS = ('BUILDING.md', 'PRIVACY.md', 'THIRD_PARTY.md', 'RELEASING.md',
-             'CHANGELOG.md', 'PDFJS_READER.md', 'PDFJS_VERIFICATION.json',
+             'CHANGELOG.md', 'QUICK_ACTIONS.md', 'PDFJS_READER.md', 'PDFJS_VERIFICATION.json',
              'THIRD_PARTY_FONTS.md', 'ASSETS.md', 'WINDOWS_LICENSE.md')
 
 
@@ -27,6 +27,10 @@ def copy_release_documents(bundle):
     shutil.copy2(ROOT / 'third_party/librsvg-rust-NOTICES.txt', docs / 'LIBRSVG_RUST_NOTICES.txt')
     for name in DOCUMENTS:
         shutil.copy2(ROOT / 'docs' / name, docs / name)
+    screenshots = docs / 'screenshots'
+    screenshots.mkdir(exist_ok=True)
+    for name in ('commands-zh_CN.png', 'filters-zh_CN.png', 'main-en.png', 'main-zh_CN.png'):
+        shutil.copy2(ROOT / 'docs/screenshots' / name, screenshots / name)
 
 
 # ==========================================

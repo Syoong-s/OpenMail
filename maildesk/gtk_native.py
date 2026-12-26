@@ -261,8 +261,8 @@ class GtkNative:
     # Function: Keep an editor hint out of actual message content and IME composition.
     # Method: Watch the buffer length and preedit signal without copying the full draft on every keystroke.
     # ==========================================
-    def bind_text_hint(self,overlay,view,hint,group):
-        buffer=self.gtk_text_view_get_buffer(view)
+    def bind_text_hint(self,overlay,view,hint,group,*,entry=False):
+        buffer=view if entry else self.gtk_text_view_get_buffer(view)
         self.gtk_overlay_set_overlay_pass_through(overlay,hint,1)
         composing=False
 
@@ -271,7 +271,8 @@ class GtkNative:
         # Method: Keep a passive label visible only before input starts or after clearing the buffer.
         # ==========================================
         def update(*unused):
-            self.gtk_widget_set_visible(hint,not composing and self.gtk_text_buffer_get_char_count(buffer)==0)
+            empty = not self.gtk_entry_get_text(view) if entry else self.gtk_text_buffer_get_char_count(buffer)==0
+            self.gtk_widget_set_visible(hint,not composing and empty)
 
         # ==========================================
         # Function: Hide the label while an IME displays a candidate in the editor.

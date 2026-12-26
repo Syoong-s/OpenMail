@@ -15,6 +15,7 @@ class DocumentWorkspace:
     # Method: Keep chrome in the existing right column and avoid native floating windows.
     # ==========================================
     def __init__(self,app):
+        self.in_reader=False
         self.app,self.g=app,app.g;g=self.g;self.group='files-'+str(id(self));self.tabs={};self.active_key=None;self.panel=None;self.closed=False;self.tab_widgets={}
         self.root=g.gtk_box_new(1,0);g.g_object_ref_sink(self.root);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.root),b'file-workspace')
         self.tabs_row=g.gtk_box_new(0,2);g.gtk_style_context_add_class(g.gtk_widget_get_style_context(self.tabs_row),b'file-tabs');g.gtk_box_pack_start(self.root,self.tabs_row,0,1,0)
@@ -64,7 +65,13 @@ class DocumentWorkspace:
         if len(self.tabs)>=8 or sum(len(t['data']) for t in self.tabs.values())+len(data)>60*1024*1024:raise ValueError(_tr('最多打开8个文件、合计60 MiB；请先关闭不需要的标签'))
         from .document_reader import DocumentPanel
         panel=DocumentPanel(self.app,name,data,on_save,media_type,origin_id,prepared)
-        self.tabs[key]={'name':name,'data':data,'save':on_save,'type':media_type,'origin':origin_id,'prepared':prepared};self.install(key,panel);return self
+        # Only a legacy conversion must survive a tab switch. Large generated
+        # pages and base64 media live in the active panel alone.
+        from .file_previews import legacy_document
+        cached=prepared if legacy_document(name,media_type) else None
+        self.tabs[key]={'name':name,'data':data,'save':on_save,'type':media_type,'origin':origin_id,'prepared':cached}
+        self.install(key,panel)
+        return self
 
     # ==========================================
     # Function: Switch to a retained file using a newly constructed active reader.
@@ -137,6 +144,7 @@ class DocumentWorkspace:
         self.g.surfaces.retire(self.group+'-tabs');self.g.surfaces.retire(self.group);self.g.gtk_widget_destroy(self.root);self.g.g_object_unref(self.root);self.tabs.clear();self.tab_widgets.clear()
         if getattr(self.app,'document',None) is self:self.app.document=None
         if return_mail:
-            if getattr(self.app,'workspace_geometry',None):self.app.workspace_geometry.hide_preview()
-            else:self.g.gtk_widget_hide(self.app.widget('document_host'))
+            if not self.in_reader:
+                if getattr(self.app,'workspace_geometry',None):self.app.workspace_geometry.hide_preview()
+                else:self.g.gtk_widget_hide(self.app.widget('document_host'))
             if not self.app.closing and hasattr(self.app,'apply_layout'):self.app.apply_layout()

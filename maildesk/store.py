@@ -12,7 +12,7 @@ import uuid
 from .classifier import CATEGORIES, classify
 from .mime import parse_message
 from .mailbox_store import OrganizationStore
-from .search import search_terms
+from .search import compile_search, FILES
 
 SENDER_POLICY_SQL="coalesce((SELECT policy FROM sender_policy p WHERE p.account=messages.account AND p.sender=messages.sender),(SELECT policy FROM sender_policy p WHERE p.account=messages.account AND p.sender='@'||substr(messages.sender,instr(messages.sender,'@')+1)),'new')"
 EFFECTIVE_PRIORITY_SQL="(priority=1 OR coalesce((SELECT policy FROM sender_policy p WHERE p.account=messages.account AND p.sender=messages.sender),(SELECT policy FROM sender_policy p WHERE p.account=messages.account AND p.sender='@'||substr(messages.sender,instr(messages.sender,'@')+1)),'new')='priority' OR EXISTS(SELECT 1 FROM priority_senders ps WHERE ps.account=messages.account AND (ps.sender=messages.sender OR ps.sender='@'||substr(messages.sender,instr(messages.sender,'@')+1))))"
@@ -32,7 +32,7 @@ class Store(OrganizationStore):
         self.rules = rules
         self._preference_scope = threading.local()
         self._transaction_scope = threading.local()
-        self.activity_listeners=set();self.activity_revision=0;self._activity_lock=threading.Lock()
+        self.activity_listeners=set();self.activity_revision=0;self.work_revision=0;self._activity_lock=threading.Lock()
         with self.db() as db:
             db.executescript('''
                 PRAGMA journal_mode=WAL;
@@ -86,6 +86,8 @@ class Store(OrganizationStore):
             initialize_graph(db)
             from .mail_notices import initialize as initialize_notices
             initialize_notices(db)
+            from .today import initialize as initialize_today
+            initialize_today(db)
             from .filter_rules import initialize as initialize_filters
             initialize_filters(db)
             # Empty profiles have no pre-upgrade mail. New arrivals use the current classifier.
@@ -112,13 +114,31 @@ class Store(OrganizationStore):
             with connection:
                 yield connection
             if connection.total_changes and self.activity_listeners:
-                revision=connection.execute("SELECT value FROM navigation_revision WHERE topic='activity'").fetchone()[0]
+                revisions=dict(connection.execute("SELECT topic,value FROM navigation_revision WHERE topic IN ('activity','mail','jobs')"))
+                revision=revisions['activity']
                 with self._activity_lock:
+                    self.work_revision=max(self.work_revision,revisions['mail']+revisions['jobs'])
                     listeners=tuple(self.activity_listeners) if revision>self.activity_revision else ()
                     self.activity_revision=max(revision,self.activity_revision)
                 for callback in listeners:callback(revision)
         finally:
             connection.close()
+
+    # ==========================================
+    # Function: Keep a reversible local action and its before/after metadata in one commit.
+    # Method: Share the thread's WAL writer with nested store calls and publish only after commit.
+    # ==========================================
+    @contextmanager
+    def local_action(self):
+        with self.db() as db:
+            if db.in_transaction or getattr(self._transaction_scope,'connection',None) is not None:
+                raise RuntimeError(_tr('不能嵌套邮件操作'))
+            db.execute('BEGIN IMMEDIATE')
+            self._transaction_scope.connection = db
+            try:
+                yield db
+            finally:
+                del self._transaction_scope.connection
 
     # ==========================================
     # Function: Read one account's learned sender categories.
@@ -329,12 +349,18 @@ class Store(OrganizationStore):
                 values.extend(value)
             elif value:
                 where.append(f'{key}=?');values.append(value)
-        predicates,parameters=search_terms(search)
-        where.extend(predicates);values.extend(parameters)
+        plan=compile_search(search)
+        where.extend(plan.clauses);values.extend(plan.values)
         predicate=' AND '.join(where)
+        projection = ' FROM messages LEFT JOIN message_display d ON d.message=messages.id'
+        include_files = plan.attachments or bool(plan.words)
+        files_column = ', '+FILES+' AS file_info' if include_files else ''
         with self.db() as db:
+            if search:
+                from .attachment_cards import file_kind
+                db.create_function('tm_file_kind',2,file_kind,deterministic=True)
             if not all_items:
-                total=db.execute('SELECT count(*) FROM messages WHERE '+predicate,values).fetchone()[0]
+                total=db.execute('SELECT count(*)'+(projection if search else ' FROM messages')+' WHERE '+predicate,values).fetchone()[0]
             page='' if all_items else ' LIMIT ? OFFSET ?'
             parameters=values if all_items else values+[min(max(limit,1),200),max(offset,0)]
             rows=db.execute(f"""SELECT id,account,folder,thread_id,sender,
@@ -344,10 +370,14 @@ class Store(OrganizationStore):
                     {effective_priority} AS priority,(archived=1 OR {special}='archive') AS archived,
                     snoozed_until,reminder,aside,(done=1 OR archived=1 OR {special}='archive') AS done,
                     (SELECT count(*) FROM read_receipts r JOIN jobs j ON j.id=r.job
-                        WHERE j.account=messages.account AND j.message_id=messages.message_id) AS receipts
-                FROM messages LEFT JOIN message_display d ON d.message=messages.id
+                        WHERE j.account=messages.account AND j.message_id=messages.message_id) AS receipts{files_column}
+                {projection}
                 WHERE {predicate} ORDER BY timestamp DESC{page}""",parameters)
             items = [dict(row) for row in rows]
+            if include_files:
+                for item in items:
+                    matches=plan.matches(item.pop('file_info'))
+                    if matches:item['matching_files']=matches
         return {'items':items,'total':len(items) if all_items else total}
 
     # ==========================================
@@ -511,9 +541,9 @@ class Store(OrganizationStore):
                                                 json.dumps(envelope) if delivery else None,message_id))
             if cursor.rowcount != 1:
                 raise ValueError(_tr('该邮件已进入发送队列，不能覆盖'))
-            db.execute('''INSERT INTO chat_job_index(job,chat_key,preview) VALUES(?,?,?)
-                ON CONFLICT(job) DO UPDATE SET chat_key=excluded.chat_key,preview=excluded.preview''',
-                (identity, draft.get('chat_key') or '', (draft.get('body') or '')[:100]))
+            db.execute('''INSERT INTO chat_job_index(job,chat_key,preview,subject) VALUES(?,?,?,?)
+                ON CONFLICT(job) DO UPDATE SET chat_key=excluded.chat_key,preview=excluded.preview,subject=excluded.subject''',
+                (identity, draft.get('chat_key') or '', (draft.get('body') or '')[:100], (draft.get('subject') or '')[:160]))
             if delivery:
                 db.execute("""INSERT INTO preferences VALUES('last_from_account',?)
                     ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (json.dumps(account),))
@@ -671,8 +701,14 @@ class Store(OrganizationStore):
     # Function: Cancel a queued delivery before it is claimed.
     # Method: Atomically restore editable draft state; sending jobs are immutable.
     # ==========================================
-    def cancel(self, identity):
+    def cancel(self, identity, *, delivery=None):
+        condition = "id=? AND state='queued'"
+        values = [identity]
+        if delivery is not None:
+            # One draft ID can be cancelled, edited and queued again. Never cancel a newer send.
+            condition += ' AND message_id=? AND due=?'
+            values.extend(delivery)
         with self.db() as db:
-            cursor = db.execute("UPDATE jobs SET state='draft',raw=NULL,envelope=NULL WHERE id=? AND state='queued'", (identity,))
+            cursor = db.execute("UPDATE jobs SET state='draft',raw=NULL,envelope=NULL WHERE "+condition, values)
             if cursor.rowcount != 1:
                 raise ValueError(_tr('只能撤回尚未开始发送的排队邮件'))

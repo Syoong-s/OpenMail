@@ -155,6 +155,13 @@ class SurfaceScenario(LocalizationScenario):
             sample = KeyPress.from_address(event)
             sample.keyval = key
             sample.state = modifiers
+            # GTK's default entry bindings also resolve the hardware key through the active keymap.
+            keymap = bind(self.app,'gdk','gdk_keymap_get_for_display',P,P)(display)
+            lookup = bind(self.app,'gdk','gdk_keymap_get_entries_for_keyval',I,P,C.c_uint,P,P)
+            entries,count = C.c_void_p(),C.c_int()
+            if lookup(keymap,key,C.byref(entries),C.byref(count)):
+                sample.hardware_keycode = C.c_uint.from_address(entries.value).value
+                g.g_free(entries)
             sample.window = g.g_object_ref(g.gtk_widget_get_window(self.app.window))
             set_device(event,keyboard)
             dispatch(event)
@@ -206,6 +213,236 @@ class SurfaceScenario(LocalizationScenario):
             self.settle(.18,self.list_ready)
             assert app.inboxes.active()['mode']==mode,mode
             self.capture('inbox-'+mode)
+
+    # ==========================================
+    # Function: Validate keyboard navigation, compact chrome and the real reversible Today checklist.
+    # Method: Drive synthetic task dates and an ambiguous delivery without allowing any network transport.
+    # ==========================================
+    def quick_actions(self):
+        app,g = self.app,self.app.g
+        store = app.service.store
+        today,commands = app.today,app.commands
+        en = self.lang=='en'
+        app.set_view('inbox')
+        self.settle(.15,self.list_ready)
+        now = time.time()
+        store.organize(self.ids[0],reminder=now-120)
+        store.organize(self.ids[1],snoozed_until=now-2)
+        job = store.save_draft('demo',dict(to='studio@example.invalid',
+            subject='Updated design specifications' if en else '新一版设计规范与交付清单',body='Review'))
+        with store.db() as db:
+            db.execute("UPDATE jobs SET state='uncertain',message_id='<review@example.invalid>' WHERE id=?",(job,))
+        today.refresh()
+        self.settle(.15,lambda:today.data and today.data['total']>=2 and not today.pending)
+        assert g.gtk_widget_get_mapped(today.button)
+        self.capture('today-overview')
+        chrome = {name:g.surfaces.rectangle(app.widget(name),app.window) for name in
+                  ('header','header_search','quick_prompt','rail','list_header','listpane','reader')}
+        self.metrics['workspace-geometry'] = chrome
+        if args.font_size==14:
+            assert chrome['header'][3]<=50 and chrome['rail'][2]<=48,chrome
+            assert chrome['reader'][2]>chrome['listpane'][2],chrome
+        g.gtk_button_clicked(today.button)
+        self.settle(.12,lambda:today.rows and not today.pending)
+        self.capture('today-tasks')
+        assert today.data['items'][0]['id']==job
+        g.gtk_button_clicked(today.rows[0][1])
+        self.settle(.12,lambda:not today.pending and app.undo_bar.changes and today.data['items'][0]['id']!=job)
+        assert store.job(job)['state']=='uncertain'
+        self.capture('today-reviewed')
+        g.gtk_button_clicked(app.undo_bar.undo)
+        self.settle(.12,lambda:not today.pending and today.data['items'][0]['id']==job)
+        self.send_key(65307)
+        self.settle(.08)
+        assert today.popup not in g.surfaces.opened
+        g.gtk_button_clicked(app.widget('toast_close'))
+        g.gtk_button_clicked(today.button)
+        self.settle(.12,lambda:today.rows and not today.pending)
+        g.gtk_button_clicked(today.rows[0][0])
+        self.settle(.2,lambda:app.view=='drafts' and self.list_ready() and app.current and app.current['id']==job)
+        assert app.selected=='job:'+job and app.current['state']=='uncertain'
+        app.set_view('inbox')
+        self.settle(.15,self.list_ready)
+        self.send_key(ord('k'),4)
+        self.settle(.12)
+        assert commands.popup in g.surfaces.opened and g.gtk_window_get_focus(app.window)==commands.entry
+        self.capture('command-palette')
+        self.send_key(65364)
+        assert commands.cursor==1
+        g.gtk_button_clicked(commands.pages[1])
+        assert commands.start>0
+        self.send_key(65362)
+        assert commands.start==0
+        g.text(commands.entry,'no such item 671984')
+        assert not commands.results
+        g.text(commands.entry,'files')
+        self.capture('command-files')
+        assert commands.results[0].key=='files'
+        self.send_key(65293)
+        self.settle(.18,self.list_ready)
+        assert app.view=='all' and app.search_panel.options=='has:attachment',(
+            app.view,app.search_panel.options,commands.recent,commands.popup in g.surfaces.opened,
+            g.gtk_window_get_focus(app.window)==commands.entry,self.inspect(app.window)[:10])
+        self.quick_files()
+        self.quick_composer()
+        with store.db() as db:
+            db.execute('DELETE FROM jobs WHERE id=?',(job,))
+        store.organize(self.ids[0],reminder=0)
+        store.organize(self.ids[1],snoozed_until=0)
+        app.set_view('inbox')
+        self.settle(.15,self.list_ready)
+
+    # ==========================================
+    # Function: Verify the desktop file browser from selection through preview, export and undo.
+    # Method: Use real MIME parts, capture native widgets and redirect only the destination picker to the test folder.
+    # ==========================================
+    def quick_files(self):
+        from email.message import EmailMessage
+        from tempfile import TemporaryDirectory
+        app,g = self.app,self.app.g
+        en = self.lang=='en'
+        store,panel = app.service.store,app.search_panel
+        mail = EmailMessage()
+        mail['From'] = 'Maya Lin <maya@example.invalid>' if en else '林夏 <maya@example.invalid>'
+        mail['To'] = 'demo@example.com'
+        mail['Subject'] = 'Field notes and measurements' if en else '观测记录与数据表'
+        mail['Message-ID'] = '<quick-files@example.invalid>'
+        mail.set_content('For our next meeting.' if en else '附上下次讨论要用的两份记录。')
+        name = 'Field notes' if en else '本周观测记录'
+        mail.add_attachment(b'First,10\n',maintype='text',subtype='csv',filename=name+' A.csv')
+        mail.add_attachment(b'Second,12\n',maintype='text',subtype='csv',filename=name+' B.csv')
+        mail.add_attachment(b'# Notes\n',maintype='text',subtype='markdown',filename='Notes.md')
+        identity = store.ingest('demo','INBOX','quick','301',mail.as_bytes())
+        g.gtk_button_clicked(app.widget('filters'))
+        for key in ('days:1','days:7','type:sheet','is:unread'):
+            g.gtk_toggle_button_set_active(panel.chips[key],1)
+        g.text(panel.fields['from'],'maya')
+        g.text(panel.fields['file'],name)
+        self.settle(.26,lambda:self.list_ready() and identity in app.result_buttons)
+        assert 'days:1' not in panel.options and 'has:attachment' not in panel.options
+        assert app.total==1 and len(app.items[0]['matching_files'])==2
+        self.capture('visual-filters')
+        self.metrics['workspace-geometry']['search-open']=g.surfaces.rectangle(app.widget('header'),app.window)
+        g.gtk_button_clicked(panel.done)
+        preview,cycle,save = app.result_buttons[identity]
+        g.gtk_button_clicked(cycle)
+        self.capture('attachment-results')
+        g.gtk_button_clicked(preview)
+        self.settle(.13,lambda:app.document and app.document.origin_id==identity)
+        assert app.document.tabs[app.document.active_key]['data']==b'Second,12\n'
+        self.capture('result-preview')
+        assert app.document.in_reader and g.gtk_widget_get_mapped(app.document.root)
+        assert self.metrics['result-preview']['size']==self.metrics['attachment-results']['size']
+        assert not store.state(identity)['seen']
+        with TemporaryDirectory() as temp:
+            target = Path(temp)/'copy.csv'
+            with patch.object(g,'choose',return_value=target):
+                g.gtk_button_clicked(save)
+                self.settle(.18,lambda:target.exists() and target.stat().st_size)
+            assert target.read_bytes()==b'Second,12\n'
+        app.close_document()
+        app.show_search(False)
+        self.settle(.22,self.list_ready)
+        app.read(identity)
+        self.settle(.2,lambda:app.selected==identity and not app.pending_read_identity)
+        g.gtk_button_clicked(app.widget('commands'))
+        self.capture('command-message')
+        g.text(app.commands.entry,'tomorrow' if en else '明天')
+        assert app.commands.results[0].key=='tomorrow'
+        g.gtk_button_clicked(app.commands.buttons[0])
+        self.settle(.14,lambda:app.undo_bar.changes and store.state(identity)['reminder']>0)
+        self.capture('undo-reminder')
+        g.gtk_button_clicked(app.undo_bar.undo)
+        self.settle(.14,lambda:not store.state(identity)['reminder'] and self.list_ready())
+        app.quick_action(identity,'trash')
+        self.settle(.15,lambda:app.undo_bar.changes and store.state(identity)['trashed'])
+        self.capture('undo-trash')
+        self.send_key(ord('f'),4)
+        self.settle(.1)
+        assert panel.popup in g.surfaces.opened
+        self.send_key(65307)
+        self.settle(.08)
+        entry=app.widget('search')
+        g.gtk_widget_grab_focus(entry)
+        assert g.gtk_window_get_focus(app.window)==entry
+        self.send_key(ord('z'),4)
+        assert app.undo_bar.changes and store.state(identity)['trashed']
+        app.show_search(False)
+        g.gtk_widget_grab_focus(app.widget('messages'))
+        self.send_key(ord('z'),4)
+        self.settle(.15,lambda:not store.state(identity)['trashed'] and self.list_ready())
+        g.gtk_button_clicked(app.widget('toast_close'))
+        app.clear_reader()
+        with store.db() as db:db.execute('DELETE FROM messages WHERE id=?',(identity,))
+        app.refresh()
+        self.settle(.15,self.list_ready)
+
+    # ==========================================
+    # Function: Inspect the missing-file intervention and a genuine queue-to-draft cancellation.
+    # Method: Queue a fixture directly in the isolated database with an unclaimed deadline and assert draft identity.
+    # ==========================================
+    def quick_composer(self):
+        from tempfile import TemporaryDirectory
+        app,g = self.app,self.app.g
+        en = self.lang=='en'
+        store = app.service.store
+        app.open_composer()
+        editor = app.composer
+        subject = 'Notes for the next session' if en else '下周讨论会的准备材料'
+        body = 'Please see the attached notes.' if en else '你好，\n\n下周讨论的准备材料请查收附件。'
+        for key,value in (('to','maya@example.invalid'),('subject',subject),('body',body)):editor.value(key,value)
+        editor.response(editor.window,2,None)
+        self.settle(.15)
+        hint = editor.attachment_hint
+        assert g.gtk_widget_get_mapped(hint.row) and not editor.busy
+        self.capture('missing-attachment')
+        editor.response(editor.window,2,None)
+        assert g.gtk_widget_get_visible(hint.row) and not editor.busy
+        with patch.object(app.service,'compose',wraps=app.service.compose) as compose:
+            g.gtk_button_clicked(hint.anyway)
+            self.settle(.12,lambda:compose.called and not editor.busy)
+            assert compose.call_count==1 and compose.call_args.kwargs['send']
+            assert not editor.closed and not g.gtk_widget_get_visible(hint.row)
+        editor.response(editor.window,2,None)
+        assert g.gtk_widget_get_visible(hint.row) and not editor.busy
+        with TemporaryDirectory() as temp:
+            source = Path(temp)/'Notes.txt'
+            source.write_text('Meeting notes',encoding='utf-8')
+            with patch.object(g,'choose',return_value=source):
+                g.gtk_button_clicked(hint.add)
+            assert editor.attachments and not g.gtk_widget_get_visible(hint.row)
+        self.capture('attachment-added')
+        attachments = list(editor.attachments)
+        editor.close()
+        app.composer = None
+        due = time.time()+60
+        draft = dict(to='maya@example.invalid',subject=subject,body=body,attachments=attachments)
+        mid = '<quick-undo@example.invalid>'
+        identity = store.save_draft('demo',draft,delivery=(b'message',[],mid,due))
+        app.undo_bar.queued(dict(id=identity,message_id=mid,due=due),subject)
+        self.capture('undo-send')
+        second = store.save_draft('demo',dict(draft,subject='Other'),delivery=(b'other',[],'<other@example.invalid>',due))
+        app.undo_bar.queued(dict(id=second,message_id='<other@example.invalid>',due=due),'Other')
+        assert app.undo_bar.visible==second and g.gtk_widget_get_visible(app.undo_bar.next)
+        from maildesk.desktop_general import bind,P
+        bind(app,'gtk','gtk_button_pressed',None,P)(app.undo_bar.cancel)
+        g.gtk_button_clicked(app.undo_bar.next)
+        assert app.undo_bar.visible==identity
+        g.gtk_button_clicked(app.undo_bar.cancel)
+        assert len(app.undo_bar.deliveries)==2
+        g.gtk_button_clicked(app.undo_bar.cancel)
+        self.settle(.25,lambda:app.composer and app.composer.identity==identity and self.list_ready())
+        assert store.job(identity)['state']=='draft' and app.composer.value('body')==body
+        assert app.undo_bar.visible==second and store.job(second)['state']=='queued'
+        app.undo_bar.hide_delivery()
+        assert store.job(second)['state']=='queued'
+        store.cancel(second)
+        store.delete_draft(second)
+        assert app.composer.attachments==attachments and not app.undo_bar.deliveries
+        self.capture('send-restored')
+        app.composer.close()
+        app.composer = None
+        store.delete_draft(identity)
 
     # ==========================================
     # Function: Visit each second-level command in a folder's context menu.
@@ -894,6 +1131,7 @@ class SurfaceScenario(LocalizationScenario):
         app.g.gtk_widget_grab_focus(app.chat_composer.body)
         app.chat_composer.expand()
         self.capture('chat-expanded',delay=.28)
+        self.chat_hint()
         app.leave_chat()
         app.service.store.set_preference('active_inbox_view','focused')
         app.set_view('inbox')
@@ -906,6 +1144,31 @@ class SurfaceScenario(LocalizationScenario):
         assert app.g.gtk_widget_get_allocated_width(app.widget('document_host'))>=270
         app.close_document()
         self.settle(.15,lambda:abs(app.g.gtk_widget_get_allocated_width(app.window)-before)<=2)
+
+    # ==========================================
+    # Function: Check attachment reminders inside the contact reply bubble without contacting a provider.
+    # Method: Exercise a synthetic permitted route, retaining the service's immutable demo send prohibition.
+    # ==========================================
+    def chat_hint(self):
+        from maildesk.config import Account
+        from types import SimpleNamespace
+        app,g = self.app,self.app.g
+        editor = app.chat_composer
+        account = Account('fixture','user@example.invalid','imap.example.invalid','smtp.example.invalid')
+        previous = editor.payload()
+        g.gtk_combo_box_text_append(editor.account,account.id.encode(),account.email.encode())
+        with patch.dict(app.service.accounts,{account.id:account}),patch.dict(editor.route,safe=True):
+            g.gtk_combo_box_set_active_id(editor.account,account.id.encode())
+            g.text(editor.body,'Please see attached.' if self.lang=='en' else '请查收附件。',view=True)
+            self.settle(.14,lambda:not editor.busy and not editor.animation_source)
+            editor.send_armed=True
+            with patch.object(app,'profile',SimpleNamespace(demo=False)):
+                editor.send()
+            assert g.gtk_widget_get_visible(editor.attachment_hint.row) and not editor.busy
+            self.capture('chat-missing-attachment')
+            g.text(editor.body,previous['body'],view=True)
+            assert not g.gtk_widget_get_visible(editor.attachment_hint.row)
+            g.gtk_combo_box_set_active_id(editor.account,previous['account'].encode())
 
     # ==========================================
     # Function: Prepare consistent demo data, then check every requested view at the selected size.
@@ -951,11 +1214,12 @@ class SurfaceScenario(LocalizationScenario):
 # ==========================================
 class KeyPress(C.Structure):
     _fields_ = [('kind',C.c_int),('window',C.c_void_p),('send_event',C.c_int8),
-                ('time',C.c_uint32),('state',C.c_uint),('keyval',C.c_uint)]
+                ('time',C.c_uint32),('state',C.c_uint),('keyval',C.c_uint),('length',C.c_int),
+                ('string',C.c_char_p),('hardware_keycode',C.c_uint16)]
 
 
 if __name__=='__main__':
-    groups = ['workspace','editors','appearance','scheduling','accounts','completion','reader','composer',
+    groups = ['workspace','quick_actions','editors','appearance','scheduling','accounts','completion','reader','composer',
               'conversations','attachments','utility']
     if sys.platform.startswith('linux'):
         os.environ['GTK_USE_PORTAL'] = '0'

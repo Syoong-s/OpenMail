@@ -118,35 +118,60 @@ scrollbar button { min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0
 /* Window chrome and the shared search field. */
 #workspace, #workspace_overlay, #reader, #contact_chat { background: @tm_canvas; color: @tm_text; }
 headerbar { min-height: 36px; padding: 5px 10px 5px 13px; background: @tm_chrome; color: @tm_muted; border: 0; border-bottom: 1px solid @tm_faint; box-shadow: none; }
-#header { border-radius: 10px 10px 0 0; }
-#header button.titlebutton { min-width: 18px; min-height: 18px; padding: 6px; margin: 0 2px; border: 0; box-shadow: none; background: transparent; color: @tm_muted; }
+#header { border-radius: 10px 10px 0 0; min-height: 34px; padding: 3px 8px 3px 11px; }
+#header button.titlebutton { min-width: 18px; min-height: 18px; padding: 5px; margin: 0 2px; border: 0; box-shadow: none; background: transparent; color: @tm_muted; }
 #header button.titlebutton:hover { color: @tm_text; background: @tm_hover; }
 #header button.titlebutton.close:hover { color: white; background: #cc4055; }
+#header button.quiet { margin: 0; padding: 3px 7px; min-height: 21px; }
 #app_wordmark { color: @tm_text; font-size: 13px; font-weight: 700; letter-spacing: .2px; }
 #demo_indicator { color: @tm_muted; font-size: 10px; padding: 2px 7px; background: @tm_hover; border-radius: 5px; }
-#search_toggle, #search { border: 1px solid @tm_faint; padding: 4px 9px; background: @tm_hover; min-height: 21px; color: @tm_dim; font-size: 11px; border-radius: 8px; }
-#search_toggle:hover { background: @tm_pressed; color: @tm_text; border-color: alpha(@tm_text,.18); }
-#search { color: @tm_text; }
+#quick_prompt, #search { border: 1px solid @tm_faint; background: @tm_hover; border-radius: 8px; }
+#search_toggle, #commands, #filters, #search { margin: 0; min-height: 21px; padding: 3px 9px; font-size: 11px; }
+#search_toggle, #commands, #filters { color: @tm_muted; background: transparent; }
+#search_toggle { border-radius: 7px 0 0 7px; }
+#commands { border-radius: 0 7px 7px 0; border-left: 1px solid @tm_faint; }
+#search_toggle:hover, #commands:hover, #filters:hover { background: @tm_hover; color: @tm_text; }
+#filters.active { color: @tm_accent; background: @tm_selected; }
+#search { color: @tm_text; padding: 3px 8px; }
 #search:focus { background: @tm_field; border-color: alpha(@tm_accent,.76); }
-#search_shortcut { font-size: 10px; color: @tm_dim; }
-#search_close { padding: 3px; }
+#search_shortcut, #commands_shortcut { font-size: 10px; color: @tm_dim; }
+button#search_close { margin: 0; min-height: 20px; padding: 3px; }
+.quick-panel { padding: 9px; }
+.quick-heading { color: @tm_text; font-size: 13px; font-weight: 600; }
+.quick-secondary { color: @tm_dim; font-size: 11px; }
+.quick-panel entry { min-height: 23px; font-size: 12px; padding: 5px 9px; }
+.quick-panel button { min-height: 20px; padding: 5px 9px; font-size: 11px; }
+.quick-panel button.filter-chip { background: @tm_hover; color: @tm_muted; border-radius: 7px; }
+.quick-panel button.filter-chip:hover { background: @tm_pressed; color: @tm_text; }
+.quick-panel button.filter-chip:checked { color: @tm_accent; background: @tm_selected; box-shadow: inset 0 0 0 1px alpha(@tm_accent,.46); }
+.quick-panel button.command-row { background: transparent; color: @tm_muted; padding: 7px 10px; }
+.quick-panel button.command-row:hover { background: @tm_hover; }
+.quick-panel button.command-row.active { color: @tm_accent; background: @tm_selected; }
+.quick-panel .command-title { color: @tm_text; font-size: 12px; }
+.quick-panel .command-row.active .command-title { color: @tm_accent; font-weight: 600; }
+#mail_activity button.today-count { font-size: 11px; font-weight: 600; padding: 3px 10px; min-height: 20px; border-radius: 8px; background: @tm_selected; color: @tm_accent; }
+#mail_activity button.today-count:hover { background: alpha(@tm_accent,.18); }
+.quick-panel .today-empty { padding: 24px 8px; color: @tm_muted; font-size: 12px; }
+#messages .result-files button { color: @tm_accent; background: transparent; padding: 2px 4px; font-size: 11px; min-height: 16px; }
+#messages .result-files button:hover { background: @tm_hover; }
+#messages .result-filename { color: @tm_accent; font-size: 11px; }
 #mail_split > separator, #document_split > separator { min-width: 1px; min-height: 1px; padding: 0; margin: 0; border: 0; border-radius: 0; background: @tm_border; }
 #mail_split > separator:hover, #document_split > separator:hover { background: @tm_accent; }
-#rail { background: @tm_chrome; padding: 12px 6px 10px; border-right: 1px solid @tm_faint; }
-#rail button { padding: 0; margin: 0; min-height: 38px; min-width: 32px; color: @tm_dim; background: transparent; border-radius: 9px; }
+#rail { background: @tm_chrome; padding: 8px 5px; border-right: 1px solid @tm_faint; }
+#rail button { padding: 0; margin: 0; min-height: 35px; min-width: 30px; color: @tm_dim; background: transparent; border-radius: 8px; }
 #rail button:hover { background: @tm_hover; color: @tm_text; }
 #rail button.rail-active, #rail button:checked { background: @tm_selected; color: @tm_accent; }
 #rail button.drop-before { box-shadow: inset 0 2px @tm_accent; }
 #rail button.drop-after { box-shadow: inset 0 -2px @tm_accent; }
 #listpane { background: @tm_panel; }
-#list_header { color: @tm_text; padding: 12px 13px 9px; border-bottom: 1px solid @tm_faint; }
+#list_header { color: @tm_text; padding: 7px 10px 6px; border-bottom: 1px solid @tm_faint; }
 #view_toggle { padding: 3px 5px; color: @tm_text; background: transparent; }
 #view_toggle:hover, #view_toggle:checked { background: @tm_hover; }
 .view-title { font-size: 16px; font-weight: 700; }
-#list_header button#compose { padding: 5px 10px; margin-left: 3px; font-size: 11px; border-radius: 7px; }
+#list_header button#compose { padding: 4px 9px; margin-left: 1px; font-size: 11px; border-radius: 7px; }
 #list_header #sync { padding: 5px; }
-#list_header #list_status button { padding: 4px 6px; min-height: 18px; }
-#list_header #list_status button.account-scope-pill { padding: 4px 6px; background: transparent; font-size: 11px; color: @tm_muted; }
+#list_header #list_status button { padding: 2px 5px; min-height: 18px; }
+#list_header #list_status button.account-scope-pill { padding: 2px 5px; background: transparent; font-size: 11px; color: @tm_muted; }
 #list_header #list_status button.account-scope-pill:hover,
 #list_header #list_status button.account-scope-pill:checked { background: @tm_hover; color: @tm_text; }
 #count { font-size: 10px; color: @tm_dim; margin-left: 4px; }
@@ -156,9 +181,9 @@ headerbar { min-height: 36px; padding: 5px 10px 5px 13px; background: @tm_chrome
 #more:hover { color: @tm_text; background: @tm_hover; }
 
 /* Compact shortcuts above the message list. */
-#focus_summaries { padding: 8px; border-bottom: 1px solid @tm_faint; }
+#focus_summaries { padding: 5px 7px; border-bottom: 1px solid @tm_faint; }
 #focus_summaries row { padding: 0; margin: 0; }
-#focus_summaries button { padding: 6px 10px; min-height: 22px; background: transparent; color: @tm_muted; }
+#focus_summaries button { padding: 4px 9px; min-height: 21px; background: transparent; color: @tm_muted; }
 #focus_summaries button:hover { background: @tm_hover; }
 .focus-title { color: @tm_text; font-size: 12px; font-weight: 500; }
 .focus-senders { color: @tm_dim; font-size: 11px; }
@@ -406,7 +431,7 @@ button.signin-card.signin-selected { background: @tm_selected; border-color: @tm
 .signin-status { background: @tm_field; padding: 10px; border-radius: 8px; }
 
 /* Reading and navigating a conversation. Personal bubble colors are applied by the theme provider. */
-#reader_toolbar { padding: 7px 14px; border-bottom: 1px solid @tm_faint; }
+#reader_toolbar { padding: 4px 10px; border-bottom: 1px solid @tm_faint; }
 #reader_toolbar button { padding: 5px; min-width: 18px; min-height: 18px; }
 .subject { font-size: 19px; color: @tm_text; font-weight: 600; }
 #mail_card, .conversation-card, .quoted-history-card {
@@ -558,12 +583,18 @@ button.recipient-picker-button:hover { background: @tm_hover; }
 .file-tab button.compact-action { padding: 3px; min-width: 13px; min-height: 13px; }
 
 /* Transient feedback, including desktop alert windows. */
-#toast, .notification-card {
+#toast, .notification-card, .undo-notice {
   background: @tm_layer; color: @tm_text; border: 1px solid @tm_border;
   border-radius: 10px; padding: 8px 14px; box-shadow: 0 5px 15px @tm_shadow;
 }
-#toast button { color: @tm_accent; background: transparent; }
-#toast button:hover { background: @tm_hover; }
+#toast button, .undo-notice button { color: @tm_accent; background: transparent; }
+#toast button:hover, .undo-notice button:hover { background: @tm_hover; }
+.undo-notice { padding: 4px 7px 4px 14px; font-size: 12px; }
+.undo-notice button { font-size: 12px; font-weight: 600; padding: 4px 7px; }
+.attachment-hint { color: @tm_gold; background: alpha(@tm_gold,.10); padding: 4px 9px; border-radius: 7px; margin: 3px 8px; font-size: 12px; }
+.attachment-hint button { padding: 4px 7px; background: transparent; color: @tm_muted; font-size: 12px; }
+.attachment-hint button:nth-child(2) { color: @tm_gold; font-weight: 600; }
+.attachment-hint button:hover { background: @tm_hover; color: @tm_text; }
 window.desktop-notifications { background: transparent; }
 .notification-card { padding: 12px 14px; }
 .notification-brand { font-size: 11px; font-weight: 600; color: @tm_accent; }

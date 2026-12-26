@@ -53,7 +53,8 @@ class FocusPreviewUI:
         self.focus_preview_current=key
         self.render_focus_summaries(sections,key,loading=key not in cache)
         if entering:
-            self.g.label(self.widget('count'),str(cached['total'])+_tr(' 封邮件') if cached else _tr('正在载入邮件…'))
+            from .desktop_mail_updates import result_count
+            self.g.label(self.widget('count'),result_count(self,cached['total']) if cached else _tr('正在载入邮件…'))
             self.g.label(self.widget('view_subtitle'),definition['name'])
             self.g.gtk_widget_hide(self.widget('focus_back'));self.g.gtk_widget_hide(self.widget('more'))
             self.g.gtk_widget_set_no_show_all(self.widget('messages'),1);self.g.gtk_widget_hide(self.widget('messages'))

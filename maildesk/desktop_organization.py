@@ -129,8 +129,8 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         self.close_navigation()
         self.view,self.folder_account,self.folder_path,self.smart_query='folder',account,path,''
         self.selected='';self.limit=100
+        self.show_search(False,refresh=False)
         self.rendering=True
-        self.g.text(self.widget('search'),'')
         self.g.gtk_combo_box_set_active_id(self.widget('category_filter'),b'all')
         self.rendering=False
         self.g.label(self.widget('view_title'),path.rsplit('/',1)[-1])
@@ -148,8 +148,9 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         self.close_navigation()
         self.view,self.folder_path,self.folder_account,self.smart_query='smart','',item['account'],item['query']
         self.selected='';self.limit=100
+        self.show_search(False,refresh=False)
         self.rendering=True
-        self.g.text(self.widget('search'),'');self.g.gtk_combo_box_set_active_id(self.widget('category_filter'),b'all')
+        self.g.gtk_combo_box_set_active_id(self.widget('category_filter'),b'all')
         self.rendering=False
         self.g.label(self.widget('view_title'),item['name']);self.refresh()
 
@@ -162,7 +163,8 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         items=self.service.store.smart_folders()
         fields=[('existing',_tr('智能文件夹'),'combo',[('new',_tr('新建'))]+[(r['id'],r['name']) for r in items]),('name',_tr('名称'),'text',[]),('query',_tr('搜索条件'),'text',[]),('account',_tr('范围'),'combo',[('',_tr('全部账户'))]+[(r['account'],LOCAL_LABEL if r['account']==LOCAL_ACCOUNT else r['account']) for r in self.service.store.list_folders() if r['folder'].upper()=='INBOX'])]
         form=Form(self,_tr('智能文件夹'),fields,640)
-        form.value('existing','new');form.value('account','');form.value('query',self.g.text(self.widget('search')) or self.smart_query)
+        account=self.folder_account or (self.g.gtk_combo_box_get_active_id(self.widget('account_filter')) or b'all').decode()
+        form.value('existing','new');form.value('account','' if account=='all' else account);form.value('query',self.search_panel.query())
         # ==========================================
         # Function: Populate an existing saved query for editing.
         # Method: Select its stable identifier rather than matching user-provided names.
@@ -228,7 +230,7 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         identities=self.selected_ids()
         if not identities:self.message(_tr('请先选择邮件'));return
         self.g.gtk_popover_popdown(self.widget('mail_menu'))
-        self.local_loader.action(lambda:self.service.bulk_action(identities,action,value),lambda result:(self.mail_changed(identities),self.message(_tr('已处理 {0} 封邮件').format(len(result)))),self.show_error)
+        self.undo_bar.bulk(identities,action,value)
 
     # ==========================================
     # Function: Move selected messages to a configured system folder.
@@ -402,7 +404,7 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         from .desktop_preferences import resolved_theme
         self.applied_theme=resolved_theme(self)
         dark=self.applied_theme=='dark'
-        self.g.gtk_widget_set_visible(self.widget('search_shortcut'),self.service.store.preference('shortcuts_enabled',True))
+        self.shortcuts_visible=self.service.store.preference('shortcuts_enabled',True)
         context=self.g.gtk_widget_get_style_context(self.window)
         (self.g.gtk_style_context_add_class if dark else self.g.gtk_style_context_remove_class)(context,b'dark')
         (self.g.gtk_style_context_remove_class if dark else self.g.gtk_style_context_add_class)(context,b'light')
@@ -419,6 +421,13 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         self.g.g_object_set(settings,b'gtk-enable-animations',int(self.motion),None)
         from .appearance_theme import apply as apply_palette
         apply_palette(self)
+        # Keep the user's font size, freeing space by folding duplicate hints into tooltips.
+        large=self.ui_font_size>18
+        for key in ('search_shortcut','commands_shortcut'):
+            self.g.gtk_widget_set_visible(self.widget(key),self.shortcuts_visible and not large)
+        self.g.gtk_widget_set_visible(self.widget('app_wordmark'),not (self.profile.demo and large))
+        self.g.gtk_widget_set_size_request(self.widget('header_search'),338 if large else 424,-1)
+        self.g.gtk_button_set_label(self.widget('compose'),b'' if large else _tr('写邮件').encode())
         self.resize_navigation()
         (self.g.gtk_style_context_remove_class if self.motion else self.g.gtk_style_context_add_class)(context,b'reduced-motion')
         for name in ('folder_revealer','bulk_revealer','toast_revealer'):self.g.gtk_revealer_set_transition_duration(self.widget(name),220 if self.motion else 0)
@@ -442,7 +451,25 @@ class OrganizationUI(NavigationUI,MailMenuUI):
         if value==65307 and getattr(self,'navigation_panel',''):self.close_navigation();return True
         if value==65307 and self.g.gtk_revealer_get_reveal_child(self.widget('search_revealer')):self.show_search(False);return True
         if value==65307 and self.document:self.close_document(preserve_composer=True);return True
-        if not self.service.store.preference('shortcuts_enabled',True):return False
+        if not getattr(self,'shortcuts_visible',False):return False
+        if control and not shift and value in (107,75,122,90):
+            focus=self.g.gtk_window_get_focus(self.window)
+            for editor in (self.composer,getattr(self,'chat_composer',None)):
+                if not editor or editor.closed:continue
+                root=editor.root if hasattr(editor,'root') else editor.window
+                if focus and (focus==root or self.g.gtk_widget_is_ancestor(focus,root)):return False
+            if value in (122,90):
+                if not self.undo_bar.changes or surfaces.opened or self.document:return False
+                if focus:
+                    from .desktop_general import bind
+                    editable=bind(self,'gtk','gtk_editable_get_type',C.c_size_t)()
+                    text_view=bind(self,'gtk','gtk_text_view_get_type',C.c_size_t)()
+                    if any(self.g.g_type_check_instance_is_a(focus,t) for t in (editable,text_view)):return False
+                self.run_action(self.undo_bar.revert)
+                return True
+            self.run_action(self.commands.toggle)
+            return True
+        if self.commands.popup in surfaces.opened:return False
         if control and value==44:self.preferences();return True
         if control and value in (102,70) and self.document:return True
         if value==65307 and self.multi:self.toggle_selection();return True

@@ -378,9 +378,18 @@ class DocumentPanel:
             elif self.preview_kind == 'pdf':
                 self.engine = PDFReader(app, data, self.group, self.update_page)
             else:
-                self.engine = HTMLReader(app, self.group)
-                self.engine.preserve_document_style = self.model.preserve_style
-                self.load_page()
+                try:
+                    self.engine = HTMLReader(app, self.group)
+                except (RuntimeError, OSError):
+                    # Keep text-backed attachments readable on desktops without a web engine.
+                    if not self.text_source or len(self.model.pages)!=1:raise
+                    from .file_previews import Preview
+                    self.preview_kind = 'text'
+                    self.model = Preview('text',[(_tr('纯文本预览'),'')],self.text_source)
+                    self.engine = TextReader(app,self.text_source)
+                else:
+                    self.engine.preserve_document_style = self.model.preserve_style
+                    self.load_page()
             self.g.gtk_container_add(self.scroll,self.engine.widget)
             if isinstance(self.engine,HTMLReader):self.engine.attached()
             if self.preview_kind=='pdf' or len(self.model.pages)>1:

@@ -67,6 +67,10 @@ class Composer(ComposerLayout,Form):
         self.reply['reply_history']=validated(draft.get('reply_history'))
         self.history_view=ReplyHistoryView(self,self.content,self.reply['reply_history']);self.g.gtk_box_reorder_child(self.content,self.history_view.root,4)
         self.setup_actions()
+        from .attachment_hint import AttachmentHint
+        self.attachment_hint = AttachmentHint(self,self.content,lambda:self.response(self.window,3,None),
+                                              lambda:self.response(self.window,2,None,confirmed=True))
+        self.g.gtk_box_reorder_child(self.content,self.attachment_hint.row,5)
         from .recipient_picker import RecipientPicker
         self.recipient_pickers=[RecipientPicker(self,self.fields[key][0],self.g.object(self.builder,key+'_row')) for key in ('to','cc','bcc')]
         self.account_changed()
@@ -188,7 +192,7 @@ class Composer(ComposerLayout,Form):
     # Function: Handle native editor response buttons.
     # Method: Validate attachments and schedule shared service mutations off the UI thread.
     # ==========================================
-    def response(self, window, response, unused):
+    def response(self, window, response, unused, *, confirmed=False):
         response = int(response or 0)
         if self.busy:
             return
@@ -251,6 +255,10 @@ class Composer(ComposerLayout,Form):
             payload['scheduled_at']=self.value('due').strip()
             if payload['scheduled_at'] and response==2:payload['due']=schedule_timestamp(payload['scheduled_at'])
             if self.value('followup').strip():payload['remind_at']=schedule_timestamp(self.value('followup'))
+            if response==2 and self.attachment_hint.stop(payload,confirmed):
+                self.size_surface()
+                self.scroll_into_view()
+                return
             self.busy = True
             self.g.gtk_widget_set_sensitive(self.window, 0)
             self.app.background(lambda:self.app.service.compose(payload, send=response == 2), self.saved, self.failed)
@@ -263,9 +271,11 @@ class Composer(ComposerLayout,Form):
     # ==========================================
     def saved(self, result):
         self.busy = False
+        if result['state']=='queued':
+            self.app.undo_bar.queued(result,self.value('subject') or self.value('to'),bool(self.value('due').strip()))
+        else:self.app.message(_tr('草稿已保存'))
         self.close()
         self.app.composer = None
-        self.app.message(_tr('邮件已排队，可在“草稿 / 发件箱”中撤销发送') if result['state'] == 'queued' else _tr('草稿已保存'))
         self.app.refresh()
 
     # ==========================================
@@ -338,6 +348,7 @@ class Composer(ComposerLayout,Form):
     # ==========================================
     def draft_changed(self,*unused):
         if not self.closed and not self.busy:
+            if hasattr(self,'attachment_hint'):self.attachment_hint.hide()
             self.edit_revision=getattr(self,'edit_revision',0)+1
             self.set_draft_state('dirty',_tr('正在撰写 · 等待保存到本机'))
 

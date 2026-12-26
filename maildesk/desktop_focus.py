@@ -116,7 +116,8 @@ class FocusUI(FocusPreviewUI):
     # ==========================================
     def quick_action(self,identity,action):
         if not identity or identity.startswith('job:'):return
-        message=self.service.store.state(identity);ids=[item['id'] for item in self.items]
+        from .reversible import record
+        ids=[item['id'] for item in self.items]
         policy=self.service.store.preference('main_action_policy','close');target=''
         if identity in ids:
             index=ids.index(identity);offset=1 if policy=='next' else -1
@@ -129,23 +130,25 @@ class FocusUI(FocusPreviewUI):
         def operation():
             message=self.service.store.state(identity)
             unpin=finishing and bool(message['pinned']) and self.service.store.preference('main_action_unpin',True)
-            if unpin and action in ('trash','archive'):self.service.update(identity,{'pinned':False})
-            if action=='seen':result=self.service.update(identity,{'seen':not bool(message['seen'])})
+            if unpin and action in ('trash','archive'):self.service.bulk_flags([identity],'pinned',False)
+            if action=='seen':result=self.service.bulk_flags([identity],'seen',not bool(message['seen']))
             elif action=='done':result=self.service.move_message(identity,special='inbox' if message['done'] or message['archived'] else 'archive')
             else:result=self.service.bulk_action([identity],action)
-            if unpin and action=='done':self.service.update(identity,{'pinned':False})
+            if unpin and action=='done':self.service.bulk_flags([identity],'pinned',False)
             return result
         # ==========================================
         # Function: Apply precomputed finishing navigation without overriding a newer user selection.
         # Method: Close or move only when the acted message remains selected and the save boundary succeeds.
         # ==========================================
-        def success(result):
+        def success(outcome):
+            if getattr(self,'undo_bar',None):self.undo_bar.offer(action,outcome[1])
             following=False
-            if finishing and self.selected==identity and selected==identity:
+            closing=finishing and self.selected==identity and selected==identity
+            if closing:
                 if not self.close_document():self.refresh();return
                 self.selected=target;following=bool(target)
             self.mail_changed([identity])
-            if finishing and not target and not getattr(self,'selected_chat',''):self.clear_reader()
+            if closing and not target and not getattr(self,'selected_chat',''):self.clear_reader()
             if following:
                 self.layout_override=None;self.read(target)
-        self.local_loader.action(operation,success,self.show_error)
+        self.local_loader.action(lambda:record(self.service.store,[identity],action,operation),success,self.show_error)

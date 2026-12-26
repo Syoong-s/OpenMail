@@ -25,7 +25,7 @@ class WorkspaceGeometry:
     # ==========================================
     def __init__(self,app):
         self.app,self.g=app,app.g;self.pending={};self.changed_at=0;self.updating=False;self.preview_open=False;self.preview_growth={};self.resize_anchor=None;self.layout_source=0;self.layout_callback=C.CFUNCTYPE(C.c_int,P)(self.idle_fit);self.nav={};self.dragging=False
-        store=app.service.store;self.list_width=bounded(store.preference('mail_list_width',340),340,220,720);self.preview_width=bounded(store.preference('document_panel_width',400),400,280,20000)
+        store=app.service.store;self.list_width=bounded(store.preference('mail_list_width',312),312,220,720);self.preview_width=bounded(store.preference('document_panel_width',400),400,280,20000)
         self.g.gtk_paned_set_position(app.widget('mail_split'),self.list_width)
         for key in ('mail_split','document_split'):
             self.g.connect(app.widget(key),'notify::position',lambda *unused,name=key:self.position_changed(name),count=3,group='workspace-geometry')
@@ -194,11 +194,11 @@ class WorkspaceGeometry:
                     settle_expansion(self.app,self.preview_growth)
                     minimum=C.c_int();natural=C.c_int();self.g.gtk_widget_get_preferred_width(self.app.widget('reader'),C.byref(minimum),C.byref(natural));reader_min=max(260,minimum.value)
                     self.g.gtk_widget_get_preferred_width(self.app.widget('listpane'),C.byref(minimum),C.byref(natural));list_min=max(220,minimum.value)
-                    position=bounded(self.list_width,340,list_min,max(list_min,width-reader_min-282));available=max(reader_min+280,width-position-2)
+                    position=bounded(self.list_width,312,list_min,max(list_min,width-reader_min-282));available=max(reader_min+280,width-position-2)
                     if self.resize_anchor is None:self.resize_anchor=(available,bounded(available-self.preview_width,400,reader_min,max(reader_min,750)))
                     total,mail=self.resize_anchor;mail=bounded(round(mail+(available-total)/2),400,reader_min,min(max(reader_min,750),max(reader_min,available-280)))
                     self.g.gtk_paned_set_position(outer,position+1+mail)
-                else:position=bounded(self.list_width,340,220,max(220,width-260))
+                else:position=bounded(self.list_width,312,220,max(220,width-260))
                 self.g.gtk_paned_set_position(self.app.widget('mail_split'),position)
             for key in self.nav:self.set_nav_width(key,self.nav[key]['width'])
         finally:self.updating=False
@@ -224,7 +224,7 @@ class WorkspaceGeometry:
         outer=self.app.widget('document_split');width=self.g.gtk_widget_get_allocated_width(outer)
         if width<=1:return
         position=self.g.gtk_paned_get_position(self.app.widget(key))
-        if key=='mail_split':self.list_width=bounded(position,340,220,720);self.defer('mail_list_width',self.list_width)
+        if key=='mail_split':self.list_width=bounded(position,312,220,720);self.defer('mail_list_width',self.list_width)
         if self.preview_open:
             available=max(540,width-self.list_width-2);mail=bounded(self.g.gtk_paned_get_position(outer)-self.list_width-1,400,260,750)
             self.resize_anchor=(available,mail);self.preview_width=max(280,available-mail);self.defer('document_panel_width',self.preview_width)

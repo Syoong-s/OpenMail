@@ -56,7 +56,7 @@ def flags(service, identities, key, value):
         raise ValueError(_tr('无效邮件状态'))
     identities=list(dict.fromkeys(identities));store=service.store
     with store.db() as db:
-        db.execute('BEGIN IMMEDIATE')
+        if not db.in_transaction:db.execute('BEGIN IMMEDIATE')
         for identity in identities:
             row=db.execute('SELECT id,account,folder,validity,uid,remote_gone FROM messages WHERE id=?',(identity,)).fetchone()
             if row is None:raise ValueError(_tr('所选邮件已不存在'))
@@ -81,7 +81,7 @@ def move(service, identity, destination):
     from .local_mail import is_local_message,LOCAL_ACCOUNT
     store=service.store;mapping=store.preference('folder_mapping',{})
     with store.db() as db:
-        db.execute('BEGIN IMMEDIATE')
+        if not db.in_transaction:db.execute('BEGIN IMMEDIATE')
         source=db.execute('SELECT id,account,folder,validity,uid,remote_gone FROM messages WHERE id=?',(identity,)).fetchone()
         if source is None:raise ValueError(_tr('邮件不存在'))
         target=db.execute('SELECT special FROM folders WHERE account=? AND folder=? AND present=1 AND selectable=1',

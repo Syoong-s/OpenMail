@@ -25,6 +25,8 @@ class MailActivity:
         self.body=g.gtk_box_new(1,20);self.style(self.body,'activity-body');g.gtk_container_add(self.root,self.body)
         header=g.gtk_box_new(0,10);g.gtk_box_pack_start(self.body,header,0,1,0)
         self.label(header,_tr('邮件概览'),'activity-title',True)
+        from .desktop_today import TodayPanel
+        app.today=TodayPanel(app,header)
         self.subtitle=self.label(header,date_label(self.selected),'activity-muted')
         stats=g.gtk_box_new(0,0);self.style(stats,'activity-stats')
         bind(app,'gtk','gtk_box_set_homogeneous',None,P,I)(stats,1);g.gtk_box_pack_start(self.body,stats,0,1,0)
@@ -54,7 +56,7 @@ class MailActivity:
         self.today_button=g.gtk_button_new_with_label(_tr('今天').encode());self.style(self.today_button,'activity-today');g.gtk_box_pack_start(line,self.today_button,0,0,0)
         g.connect(self.today_button,'clicked',lambda *unused:self.select_day(date.today()),group='activity')
         self.next=self.button(line,_tr('后一天'),'action-next',lambda:self.select_day(self.selected+timedelta(days=1)))
-        self.timeline=g.gtk_box_new(1,0);g.gtk_box_pack_start(self.body,self.timeline,0,1,0)
+        self.timeline=g.gtk_box_new(1,0);g.gtk_widget_set_no_show_all(self.timeline,1);g.gtk_box_pack_start(self.body,self.timeline,0,1,0)
         self.empty=g.gtk_box_new(1,8);self.style(self.empty,'activity-empty');g.gtk_widget_set_no_show_all(self.empty,1);g.gtk_box_pack_start(self.body,self.empty,0,1,0)
         self.label(self.empty,_tr('这一天还没有邮件往来'),'activity-empty-title');self.empty_note=self.label(self.empty,_tr('选择其他日期，回顾之前的邮件'),'activity-muted')
         self.more=g.gtk_button_new_with_label(_tr('展开更多邮件').encode());self.style(self.more,'activity-more');g.gtk_box_pack_start(self.body,self.more,0,1,0);g.gtk_widget_set_no_show_all(self.more,1)
@@ -134,6 +136,7 @@ class MailActivity:
     # Method: Compare civil dates in memory; only a changed day needs a new calendar window.
     # ==========================================
     def check_date(self):
+        self.app.today.check_time()
         if self.visible and self.data and self.data['today']!=date.today().isoformat():self.refresh()
 
     # ==========================================
@@ -143,18 +146,20 @@ class MailActivity:
     def refresh(self):
         if not self.visible or self.app.closing:return
         app=self.app;g=self.g;store=app.service.store
-        account=(g.gtk_combo_box_get_active_id(app.widget('account_filter')) or b'all').decode()
-        configured=app.inboxes.active()['accounts'] if app.view=='inbox' else []
-        scope=tuple(configured) if account=='all' and configured else None if account=='all' else (account,) if not configured or account in configured else ()
+        scope=app.today.scope()
+        app.today.refresh(scope=scope)
         accounts={key:value.email for key,value in app.service.accounts.items()}
         if app.profile.demo:accounts['demo']='demo@example.com'
         today=date.today()
         if self.data and self.selected.isoformat()==self.data['today'] and today.isoformat()!=self.data['today']:self.selected=today;self.limit=60
         revision=store.activity_revision
         scope_key=(scope,tuple(accounts.items()));key=(revision,scope_key,today,self.selected,self.limit)
-        if key==self.pending or key==self.key:return
+        if key==self.pending or (not self.pending and key==self.key):return
         if self.scope_key!=scope_key:
-            self.scope_key=scope_key;self.data=None;self.heatmap.data=None;self.render_rows([]);g.gtk_widget_queue_draw(self.heatmap.widget)
+            # Hide the previous account immediately, but reuse any rows common
+            # to both scopes once the worker returns the new membership.
+            self.scope_key=scope_key;self.key=None;self.data=None;self.heatmap.data=None
+            g.gtk_widget_hide(self.timeline);g.gtk_widget_queue_draw(self.heatmap.widget)
             for title,value in self.stats.values():g.label(value,'—')
             g.label(self.year_total,_tr('正在整理邮件记录…'));g.label(self.day_count,_tr('正在载入当天邮件…'))
             g.gtk_widget_hide(self.empty);g.gtk_widget_hide(self.more)
@@ -204,7 +209,7 @@ class MailActivity:
         g.label(self.year_total,_tr('共 {0} 封 · 收到 {1} / 发出 {2}').format(result['received']+result['sent'],result['received'],result['sent']))
         g.label(self.day_count,_tr('{0} 封邮件  ·  收到 {1}  /  发出 {2}').format(result['total'],counts.get('received',0),counts.get('sent',0)))
         g.gtk_widget_set_sensitive(self.next,day<today);g.gtk_widget_set_sensitive(self.previous,day.isoformat()>result['start']);g.gtk_widget_set_sensitive(self.today_button,day!=today)
-        self.render_rows(result['items']);g.gtk_widget_queue_draw(self.heatmap.widget)
+        self.render_rows(result['items']);g.gtk_widget_show(self.timeline);g.gtk_widget_queue_draw(self.heatmap.widget)
         g.gtk_widget_set_visible(self.empty,not result['items'])
         if not result['items']:
             g.gtk_widget_set_no_show_all(self.empty,0);g.gtk_widget_show_all(self.empty);g.gtk_widget_set_no_show_all(self.empty,1)
@@ -304,4 +309,7 @@ class MailActivity:
             state=app.service.store.state(identity)
             if action=='seen':return app.service.bulk_flags(copies,'seen',not all(app.service.store.state(copy)['seen'] for copy in copies))
             return app.service.move_message(identity,special=('inbox' if state['done'] else 'archive') if action=='done' else 'trash')
-        app.local_loader.action(operation,lambda result:app.mail_changed([identity]),app.show_error)
+        from .reversible import record
+        targets = copies if action=='seen' else [identity]
+        app.local_loader.action(lambda:record(app.service.store,targets,action,operation),
+                                lambda outcome:(app.mail_changed(targets),app.undo_bar.offer(action,outcome[1])),app.show_error)

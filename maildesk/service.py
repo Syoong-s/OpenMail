@@ -235,7 +235,9 @@ class MailService(OrganizationService):
             draft['sender_email'] = account.email
             delivery = (raw, targets, message_id, due)
         identity = self.store.save_draft(account_id, draft, payload.get('id'), delivery=delivery)
-        return {'id': identity, 'state': 'queued' if send else 'draft'}
+        if send:
+            return {'id': identity, 'state': 'queued', 'due': due, 'message_id': message_id}
+        return {'id': identity, 'state': 'draft'}
 
     # ==========================================
     # Function: Deliver one claimed outbox item.

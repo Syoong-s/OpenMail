@@ -158,7 +158,8 @@ class GeneralUI:
         if not self.service:return
         self.ensure_thread_window()
         mode=self.service.store.preference('layout_mode','splitView')
-        active=bool(self.selected) or bool(getattr(self,'selected_chat','')) or bool(self.composer and self.composer.embedded and not getattr(self.composer,'detached',False))
+        inline_file=bool(getattr(getattr(self,'document',None),'in_reader',False))
+        active=inline_file or bool(self.selected) or bool(getattr(self,'selected_chat','')) or bool(self.composer and self.composer.embedded and not getattr(self.composer,'detached',False))
         show_reader=self.layout_override if mode!='splitView' and self.layout_override is not None else active
         fullcompose=bool(self.composer and self.composer.embedded and not getattr(self.composer,'inline',False) and not getattr(self.composer,'detached',False))
         preview_open=bool(getattr(self,'workspace_geometry',None) and self.workspace_geometry.preview_open)
@@ -167,12 +168,16 @@ class GeneralUI:
             if not active and not preview_open and not getattr(self,'document',None):self.activity.show()
             else:self.activity.hide()
         if fullcompose:show_reader=True
+        elif inline_file:self.g.gtk_stack_set_visible_child_name(self.widget('reader_stack'),b'files')
         separate=bool(getattr(self,'thread_window',None))
         self.g.gtk_widget_set_visible(self.widget('listpane'),separate or split or not show_reader)
         self.g.gtk_widget_set_visible(self.widget('reader'),separate or split or show_reader)
         if getattr(self,'layout_button',None):
             self.g.gtk_widget_set_visible(self.layout_button,not split)
-            self.g.label(self.layout_button,_tr('← 返回邮件列表') if show_reader else _tr('显示选中邮件'),button=True)
+            title=_tr('← 返回邮件列表') if show_reader else _tr('显示选中邮件')
+            short='←' if show_reader else '→'
+            self.g.label(self.layout_button,short if getattr(self,'ui_font_size',14)>18 else title,button=True)
+            self.g.gtk_widget_set_tooltip_text(self.layout_button,title.encode())
             self.g.gtk_widget_set_sensitive(self.layout_button,active or show_reader)
 
     # ==========================================

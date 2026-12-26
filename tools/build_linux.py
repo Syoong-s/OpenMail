@@ -53,6 +53,7 @@ def main():
     from release_assets import copy_release_documents
     copy_release_documents(bundle)
     shutil.copy2(ROOT / 'README.md', bundle / 'README.md')
+    shutil.copy2(ROOT / 'README-CN.md', bundle / 'README-CN.md')
     ui = ET.parse(package / 'desktop_assets/main.ui')
     rail_width = int(ui.findtext('.//object[@id="rail"]/property[@name="width-request"]'))
     manifest = {'name':'TeleMail','version':VERSION,'application_license':'MIT','os':'linux','architecture':'amd64',

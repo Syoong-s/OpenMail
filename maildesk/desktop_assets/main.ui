@@ -266,6 +266,7 @@
       <object class="GtkHeaderBar" id="header">
         <property name="name">header</property>
         <property name="show-close-button">True</property>
+        <property name="has-subtitle">False</property>
         <property name="title" />
         <property name="subtitle" />
         <child>
@@ -286,6 +287,7 @@
             <child>
               <object class="GtkLabel" id="app_wordmark">
                 <property name="name">app_wordmark</property>
+                <property name="no-show-all">True</property>
                 <property name="label">TeleMail</property>
               </object>
             </child>
@@ -302,30 +304,56 @@
         <child type="title">
           <object class="GtkStack" id="header_search">
             <property name="name">header_search</property>
-            <property name="width-request">396</property>
+            <property name="vhomogeneous">False</property>
+            <property name="width-request">424</property>
             <property name="hexpand">False</property>
             <property name="halign">center</property>
             <property name="valign">center</property>
             <child>
-              <object class="GtkButton" id="search_toggle">
-                <property name="name">search_toggle</property>
-                <property name="tooltip-text">搜索邮件 · from: / has:attachment</property>
+              <object class="GtkBox" id="quick_prompt">
+                <property name="name">quick_prompt</property>
                 <child>
-                  <object class="GtkBox" id="search_prompt">
-                    <property name="spacing">8</property>
+                  <object class="GtkButton" id="search_toggle">
+                    <property name="name">search_toggle</property>
+                    <property name="tooltip-text">搜索邮件或附件</property>
                     <child>
-                      <object class="GtkLabel" id="search_hint">
-                        <property name="label">搜索邮件</property>
-                        <property name="ellipsize">end</property>
-                        <property name="xalign">0</property>
-                        <property name="hexpand">True</property>
+                      <object class="GtkBox" id="search_prompt">
+                        <property name="spacing">8</property>
+                        <child>
+                          <object class="GtkLabel" id="search_hint">
+                            <property name="label">搜索邮件或附件</property>
+                            <property name="ellipsize">end</property>
+                            <property name="xalign">0</property>
+                            <property name="hexpand">True</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkLabel" id="search_shortcut">
+                            <property name="name">search_shortcut</property>
+                            <property name="label">Ctrl F</property>
+                            <property name="no-show-all">True</property>
+                          </object>
+                        </child>
                       </object>
                     </child>
+                  </object>
+                  <packing><property name="expand">True</property><property name="fill">True</property></packing>
+                </child>
+                <child>
+                  <object class="GtkButton" id="commands">
+                    <property name="name">commands</property>
+                    <property name="tooltip-text">打开命令面板</property>
                     <child>
-                      <object class="GtkLabel" id="search_shortcut">
-                        <property name="name">search_shortcut</property>
-                        <property name="label">Ctrl F</property>
-                        <property name="no-show-all">True</property>
+                      <object class="GtkBox">
+                        <property name="spacing">8</property>
+                        <child><object class="GtkLabel"><property name="label">命令</property></object></child>
+                        <child>
+                          <object class="GtkLabel" id="commands_shortcut">
+                            <property name="name">commands_shortcut</property>
+                            <property name="label">Ctrl K</property>
+                            <property name="no-show-all">True</property>
+                          </object>
+                        </child>
                       </object>
                     </child>
                   </object>
@@ -344,16 +372,31 @@
                     <property name="spacing">5</property>
                     <property name="valign">center</property>
                     <child>
-                      <object class="GtkSearchEntry" id="search">
-                        <property name="name">search</property>
-                        <property name="placeholder-text">搜索邮件 · from: / has:attachment</property>
+                      <object class="GtkOverlay" id="search_field">
                         <property name="hexpand">True</property>
                         <property name="valign">center</property>
+                        <child>
+                          <object class="GtkSearchEntry" id="search">
+                            <property name="name">search</property>
+                            <property name="width-chars">8</property>
+                            <property name="max-length">2000</property>
+                            <property name="hexpand">True</property>
+                            <property name="valign">center</property>
+                          </object>
+                        </child>
                       </object>
                       <packing>
                         <property name="expand">True</property>
                         <property name="fill">True</property>
                       </packing>
+                    </child>
+                    <child>
+                      <object class="GtkButton" id="filters">
+                        <property name="name">filters</property>
+                        <property name="label">筛选</property>
+                        <property name="tooltip-text">按时间、发件人或附件筛选</property>
+                        <property name="valign">center</property>
+                      </object>
                     </child>
                     <child>
                       <object class="GtkButton" id="search_close">
@@ -401,7 +444,7 @@
                   <object class="GtkBox" id="rail">
                     <property name="name">rail</property>
                     <property name="orientation">vertical</property>
-                    <property name="width-request">52</property>
+                    <property name="width-request">46</property>
                     <property name="spacing">6</property>
                     <child>
                       <object class="GtkScrolledWindow" id="pinned_navigation_scroll">
@@ -414,7 +457,7 @@
                         <child>
                           <object class="GtkBox" id="pinned_navigation">
                             <property name="orientation">vertical</property>
-                            <property name="spacing">5</property>
+                            <property name="spacing">3</property>
                           </object>
                         </child>
                       </object>
@@ -442,7 +485,7 @@
                       <object class="GtkPaned" id="mail_split">
                         <property name="name">mail_split</property>
                         <property name="orientation">horizontal</property>
-                        <property name="position">340</property>
+                        <property name="position">312</property>
                         <property name="wide-handle">True</property>
                         <property name="vexpand">True</property>
                         <child>
@@ -453,7 +496,7 @@
                             <child>
                               <object class="GtkBox" id="list_header">
                                 <property name="orientation">vertical</property>
-                                <property name="spacing">6</property>
+                                <property name="spacing">2</property>
                                 <property name="name">list_header</property>
                                 <style>
                                   <class name="list-header" />
@@ -571,6 +614,7 @@
                                     <child>
                                       <object class="GtkLabel" id="count">
                                         <property name="name">count</property>
+                                        <property name="ellipsize">end</property>
                                         <property name="label">0 封邮件</property>
                                         <property name="xalign">0</property>
                                         <style>
@@ -1510,41 +1554,56 @@
               </object>
             </child>
             <child type="overlay">
-              <object class="GtkRevealer" id="toast_revealer">
-                <property name="name">toast_revealer</property>
+              <object class="GtkBox" id="notice_stack">
+                <property name="orientation">vertical</property>
                 <property name="halign">center</property>
                 <property name="valign">end</property>
-                <property name="reveal-child">False</property>
-                <property name="transition-type">slide-up</property>
-                <property name="transition-duration">220</property>
                 <child>
-                  <object class="GtkBox" id="toast">
-                    <property name="name">toast</property>
-                    <property name="orientation">horizontal</property>
-                    <property name="spacing">9</property>
-                    <property name="margin">12</property>
+                  <object class="GtkBox" id="undo_host">
+                    <property name="orientation">vertical</property>
+                    <property name="spacing">5</property>
+                    <property name="margin-bottom">10</property>
+                    <property name="no-show-all">True</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkRevealer" id="toast_revealer">
+                    <property name="name">toast_revealer</property>
+                    <property name="halign">center</property>
+                    <property name="valign">end</property>
+                    <property name="reveal-child">False</property>
+                    <property name="transition-type">slide-up</property>
+                    <property name="transition-duration">220</property>
                     <child>
-                      <object class="GtkLabel" id="status">
-                        <property name="name">status</property>
-                        <property name="label">就绪</property>
-                        <property name="xalign">0</property>
-                        <property name="wrap">True</property>
-                        <property name="wrap-mode">word-char</property>
-                        <property name="max-width-chars">56</property>
-                        <property name="hexpand">True</property>
-                      </object>
-                      <packing>
-                        <property name="expand">True</property>
-                        <property name="fill">True</property>
-                      </packing>
-                    </child>
-                    <child>
-                      <object class="GtkButton" id="toast_close">
-                        <property name="name">toast_close</property>
-                        <property name="label">关闭</property>
-                        <style>
-                          <class name="quiet" />
-                        </style>
+                      <object class="GtkBox" id="toast">
+                        <property name="name">toast</property>
+                        <property name="orientation">horizontal</property>
+                        <property name="spacing">9</property>
+                        <property name="margin">12</property>
+                        <child>
+                          <object class="GtkLabel" id="status">
+                            <property name="name">status</property>
+                            <property name="label">就绪</property>
+                            <property name="xalign">0</property>
+                            <property name="wrap">True</property>
+                            <property name="wrap-mode">word-char</property>
+                            <property name="max-width-chars">56</property>
+                            <property name="hexpand">True</property>
+                          </object>
+                          <packing>
+                            <property name="expand">True</property>
+                            <property name="fill">True</property>
+                          </packing>
+                        </child>
+                        <child>
+                          <object class="GtkButton" id="toast_close">
+                            <property name="name">toast_close</property>
+                            <property name="label">关闭</property>
+                            <style>
+                              <class name="quiet" />
+                            </style>
+                          </object>
+                        </child>
                       </object>
                     </child>
                   </object>

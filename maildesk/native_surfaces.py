@@ -320,6 +320,7 @@ class NativeSurfaces:
             elif right>=min(width,200) or right>=left:x=px+pw+7;width=min(width,max(80,right))
             else:width=min(width,max(80,left));x=px-width-7
             y=anchor[1]
+        elif state.get('placement')=='header':x=anchor[0]+(anchor[2]-width)//2;y=7
         elif dialog:x=(room_w-width)//2;y=24
         else:x=anchor[0];y=anchor[1]+anchor[3]+6
         extra=chrome;max_body=max(80,room_h-extra-24)

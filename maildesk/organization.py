@@ -84,7 +84,7 @@ class OrganizationService:
     # Method: Persist moves locally; keep explicit copies provider-confirmed and UID-safe.
     # ==========================================
     def move_message(self, identity, destination='', copy=False, special=''):
-        message=self.store.get(identity)
+        message=self.store.state(identity)
         if special:
             destination=self.store.special_folder(message['account'],special)
             if not destination:raise ValueError(_tr('服务器未提供对应文件夹，请在“文件夹管理”中设置 ')+special+_tr(' 映射'))
@@ -137,7 +137,7 @@ class OrganizationService:
                 elif action=='delete':
                     self.permanently_delete(identity)
                 else:
-                    self.store.organize(identity,**{action:value})
+                    self.store.apply_organization(identity,**{action:value})
                 completed.append(identity)
             except Exception as error:
                 raise ValueError(_tr('已完成 {0} / {1} 项：{2}').format(len(completed),len(set(identities)),error)) from None

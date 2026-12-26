@@ -78,7 +78,7 @@ def verify(assets):
         upper=gtk.gtk_adjustment_get_upper;upper.restype=C.c_double;upper.argtypes=[P]
         page=gtk.gtk_adjustment_get_page_size;page.restype=C.c_double;page.argtypes=[P]
         metrics['sidebar']={'rail_width':g.gtk_widget_get_allocated_width(rail),'pin_area_height':g.gtk_widget_get_allocated_height(scroll),'twelve_fit':upper(viewport)<=page(viewport)+1}
-        assert metrics['sidebar']['rail_width']==52,metrics['sidebar']
+        assert metrics['sidebar']['rail_width']==46,metrics['sidebar']
         assert metrics['sidebar']['pin_area_height']>600
         assert metrics['sidebar']['twelve_fit'],metrics['sidebar']
         old_height=g.gtk_widget_get_allocated_height(window)

@@ -3,12 +3,12 @@
   <h1>TeleMail</h1>
   <p>本地优先的桌面邮件客户端，支持 Windows 与 Linux。</p>
   <p><a href="README.md">English</a> · <strong>简体中文</strong></p>
-  <p><a href="https://github.com/Syoong-s/OpenMail/releases/tag/v0.58.0">下载 0.58.0</a> · <a href="#开始使用">开始使用</a> · <a href="docs/BUILDING.md">从源码构建</a></p>
+  <p><a href="https://github.com/Syoong-s/OpenMail/releases/tag/v0.59.0">下载 0.59.0</a> · <a href="#开始使用">开始使用</a> · <a href="docs/BUILDING.md">从源码构建</a></p>
 </div>
 
 ![TeleMail 中文界面：聚焦收件箱与每日邮件活动](docs/screenshots/main-zh_CN.png)
 
-<p align="center"><sub>TeleMail 0.58.0 · 聚焦列表、每日收发统计与邮件时间线。截图中的邮件均为合成演示数据。</sub></p>
+<p align="center"><sub>TeleMail 0.59.0 · 紧凑的邮件列表、今日待处理与每日时间线。截图使用合成演示邮件。</sub></p>
 
 TeleMail 将多个邮箱、聚焦收件箱和联系人对话整合到同一个工作空间。邮件操作先在本地生效，再由后台隐式同步。邮件、凭据和附件预览保留在你的电脑上；客户端直接连接邮箱服务商，不依赖 TeleMail 自建云服务，也不上传遥测数据。
 
@@ -17,23 +17,27 @@ TeleMail 将多个邮箱、聚焦收件箱和联系人对话整合到同一个�
 | 工作空间 | 可以做什么 |
 | --- | --- |
 | **四种收件箱视图** | 在聚焦列表、未读卡片、简洁列表和对话列表之间切换，无需重新整理邮箱。 |
+| **命令与搜索** | 按 Ctrl+K 查找操作或设置。按 Ctrl+F 组合时间、状态、联系人和附件条件，直接在结果行切换、预览或另存文件。 |
+| **今日待处理** | 从概览打开跟进、今天返回的稍后邮件、当天优先未读邮件和待核对的发件记录。 |
 | **每日邮件活动** | 查看近一年的收发热力图，回顾某一天的邮件，并在时间线直接完成归档、标为已读或移入废纸篓。统计使用缓存，随邮件变化更新。 |
-| **本地即时操作** | 已读、置顶和移动立即反映在客户端；待同步修改持久保存并由后台处理。“完成”即归档邮件。 |
+| **本地即时操作** | 已读、置顶、归档和移动先在本地生效，后台同步。点击底部的撤销或按 Ctrl+Z 可还原刚才的邮件操作。 |
 | **多账号统一管理** | 管理多个 IMAP/SMTP 账号、本地文件夹、智能文件夹、发件人筛选和自定义过滤规则。 |
-| **对话与撰写** | 按联系人跨主题阅读，维护通讯录，使用模板、稍后发送和跟进提醒。 |
+| **对话与撰写** | 按联系人跨主题阅读，使用模板和定时发送。发信前提示可能遗漏的附件，倒计时内可把仍在排队的邮件恢复为草稿。 |
 | **舒适的阅读体验** | 深浅主题、克制的辅助配色与可调字号；附件在本地预览，PDF 支持搜索和文字选择。 |
+
+参阅[快捷操作与附件搜索](docs/QUICK_ACTIONS.md)，了解搜索示例、撤销范围和待办规则。
 
 **内置简体中文和完整英文界面。** 在 **设置 → 外观 → 界面语言** 中选择，保存后重新启动 TeleMail。语言切换只影响界面，不翻译邮件、联系人、自定义名称或文件夹标识。
 
 ## 开始使用
 
-从 [GitHub Releases](https://github.com/Syoong-s/OpenMail/releases/tag/v0.58.0) 下载对应平台的发行包。
+从 [GitHub Releases](https://github.com/Syoong-s/OpenMail/releases/tag/v0.59.0) 下载对应平台的发行包。
 
 | 平台 | 发行包 | 启动方式 |
 | --- | --- | --- |
-| **Windows 11 · x64** | `telemail-0.58.0-windows-amd64.zip` | 完整解压后，打开 `TeleMail-Windows-amd64/TeleMail.exe`。 |
-| **Debian / Ubuntu · amd64** | `telemail-desktop_0.58.0_amd64.deb` | 执行 `sudo apt install ./telemail-desktop_0.58.0_amd64.deb`，随后从应用菜单启动，或运行 `telemail`。 |
-| **Linux 可移动包 · x86-64** | `telemail-0.58.0-linux-amd64.tar.gz` | 解压后运行 `TeleMail-Linux-amd64/TeleMail`；使用 `--install-user` 注册应用菜单入口。 |
+| **Windows 11 · x64** | `telemail-0.59.0-windows-amd64.zip` | 完整解压后，打开 `TeleMail-Windows-amd64/TeleMail.exe`。 |
+| **Debian / Ubuntu · amd64** | `telemail-desktop_0.59.0_amd64.deb` | 执行 `sudo apt install ./telemail-desktop_0.59.0_amd64.deb`，随后从应用菜单启动，或运行 `telemail`。 |
+| **Linux 可移动包 · x86-64** | `telemail-0.59.0-linux-amd64.tar.gz` | 解压后运行 `TeleMail-Linux-amd64/TeleMail`；使用 `--install-user` 注册应用菜单入口。 |
 
 ### 运行依赖
 

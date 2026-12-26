@@ -117,7 +117,10 @@ class ConversationTests(TestCase):
         a=self.mail('1','a');b=self.mail('2','b');c=self.mail('3','c')
         self.store.update(b,{'pinned':True});self.store.set_preference('main_action_policy','next')
         pending=[]
-        app=SimpleNamespace(service=SimpleNamespace(store=self.store,update=self.store.update),items=[{'id':a},{'id':b},{'id':c}],selected=b,close_document=lambda:True,refresh=lambda:None)
+        from maildesk.mail_mutations import flags
+        service=SimpleNamespace(store=self.store,demo=True)
+        service.bulk_flags=lambda ids,key,value:flags(service,ids,key,value)
+        app=SimpleNamespace(service=service,items=[{'id':a},{'id':b},{'id':c}],selected=b,close_document=lambda:True,refresh=lambda:None)
         app.local_loader=SimpleNamespace(action=lambda operation,success,failure:pending.append((operation,success)))
         app.show_error=lambda error:None;app.mail_changed=lambda ids:app.refresh();app.clear_reader=lambda:None
         app.read=lambda identity:setattr(app,'selected',identity)

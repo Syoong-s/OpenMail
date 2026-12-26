@@ -152,13 +152,13 @@ class OutboxIntegrityTests(unittest.TestCase):
                 CREATE TRIGGER chat_job_update_v2 AFTER UPDATE OF draft ON jobs
                 BEGIN SELECT RAISE(ABORT,'legacy update'); END;""")
         self.store = self.service.store = type(self.store)(self.store.path)
-        first = dict(self.payload, chat_key='first', body='测试' * 64)
-        second = dict(first, chat_key='second', body='edited',
+        first = dict(self.payload, chat_key='first', subject='First subject', body='测试' * 64)
+        second = dict(first, chat_key='second', subject='Revised subject', body='edited',
                       attachments=[{'name':'text.txt','base64':'YWJj'}])
         self.service.compose(first)
         with self.store.db() as db:
             self.assertEqual(tuple(db.execute("SELECT * FROM chat_job_index").fetchone()),
-                             ('shared', 'first', first['body'][:100]))
+                             ('shared', 'first', first['body'][:100], 'First subject'))
             db.execute("""CREATE TRIGGER no_chat BEFORE UPDATE ON chat_job_index
                 BEGIN SELECT RAISE(ABORT,'index failure'); END""")
         with self.assertRaises(sqlite3.IntegrityError):
@@ -174,7 +174,7 @@ class OutboxIntegrityTests(unittest.TestCase):
         self.assertEqual(changed['attachments'], second['attachments'])
         with self.store.db() as db:
             self.assertEqual(tuple(db.execute("SELECT * FROM chat_job_index").fetchone()),
-                             ('shared', 'second', 'edited'))
+                             ('shared', 'second', 'edited', 'Revised subject'))
         self.store.cancel('shared')
         self.store.delete_draft('shared')
         with self.store.db() as db:

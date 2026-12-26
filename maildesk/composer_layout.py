@@ -210,6 +210,7 @@ class ComposerLayout:
         geometry=composer_geometry(viewport,self.inline)
         secondary=sum(bool(g.gtk_widget_get_visible(g.object(self.builder,key+'_row'))) for key in ('cc','bcc'))*32
         attachment_space=min(80,len(getattr(self,'attachments',[]))*20)
+        if hasattr(self,'attachment_hint') and g.gtk_widget_get_visible(self.attachment_hint.row):attachment_space+=42
         history=getattr(self,'history_view',None);history_space=(218 if history.expanded else 38) if history and history.data else 0
         detached=getattr(self,'detached',False);height=geometry['height']
         self.app.clear_reply_reserve()
